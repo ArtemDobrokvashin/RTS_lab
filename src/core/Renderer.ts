@@ -8,7 +8,7 @@ import type { Unit, Building, UnitKind, BuildingKind, Team } from '../types';
 import { isActive } from '../types';
 import { rand } from '../util';
 
-const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65, drone: 1.7, arty: 0.55, minelayer: 0.5, stalker: 0.85 };
+const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65, drone: 1.7, arty: 0.55, minelayer: 0.5, stalker: 0.85, saboteur: 0.85, hacker: 0.9, marker: 0.7 };
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
 function makeGroundTexture(): THREE.CanvasTexture {
@@ -148,6 +148,8 @@ export class Renderer {
   private rockMesh: THREE.InstancedMesh;
   private mineMesh!: THREE.InstancedMesh;
   private mineShown = 0;
+  private markerMesh!: THREE.InstancedMesh;
+  private markerShown = 0;
   private buildingMeshes = new Map<number, THREE.Group>();
   private particles: ParticleSystem;
   private ringCount = 0;
@@ -223,6 +225,9 @@ export class Renderer {
       arty: new THREE.BoxGeometry(1.7, 0.9, 3.6),
       minelayer: new THREE.BoxGeometry(2.2, 1.0, 3.2),
       stalker: new THREE.CapsuleGeometry(0.28, 0.95, 3, 8),
+      saboteur: new THREE.CapsuleGeometry(0.34, 0.85, 3, 8),
+      hacker: new THREE.CapsuleGeometry(0.26, 0.95, 3, 8),
+      marker: new THREE.BoxGeometry(0.95, 1.25, 0.95),
     };
     this.unitMeshes = {
       rifleman: new THREE.InstancedMesh(geos.rifleman, unitMat, MAX_UNITS),
@@ -232,6 +237,9 @@ export class Renderer {
       arty: new THREE.InstancedMesh(geos.arty, unitMat, MAX_UNITS),
       minelayer: new THREE.InstancedMesh(geos.minelayer, unitMat, MAX_UNITS),
       stalker: new THREE.InstancedMesh(geos.stalker, unitMat, MAX_UNITS),
+      saboteur: new THREE.InstancedMesh(geos.saboteur, unitMat, MAX_UNITS),
+      hacker: new THREE.InstancedMesh(geos.hacker, unitMat, MAX_UNITS),
+      marker: new THREE.InstancedMesh(geos.marker, unitMat, MAX_UNITS),
     };
     for (const k of Object.keys(this.unitMeshes) as UnitKind[]) {
       const m = this.unitMeshes[k];
@@ -297,6 +305,16 @@ export class Renderer {
     this.mineMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mineMesh.frustumCulled = false;
     this.scene.add(this.mineMesh);
+
+    // Метки наводчика: красные кристаллы над подсвеченными целями
+    this.markerMesh = new THREE.InstancedMesh(
+      new THREE.OctahedronGeometry(1, 0),
+      new THREE.MeshBasicMaterial({ color: 0xff3b30 }),
+      160,
+    );
+    this.markerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.markerMesh.frustumCulled = false;
+    this.scene.add(this.markerMesh);
 
     this.particles = new ParticleSystem(2500);
     this.scene.add(this.particles.object);
@@ -381,7 +399,7 @@ export class Renderer {
       const teamCol = new THREE.Color(TEAM_COLORS[u.team]);
       if (u.kind === 'harvester') teamCol.lerp(new THREE.Color(0xffd979), 0.45);
       if (u.kind === 'drone') teamCol.lerp(new THREE.Color(0xffffff), 0.35);
-      if (u.kind === 'stalker' && !u.detected) teamCol.lerp(new THREE.Color(0x0d2016), 0.6);
+      if (u.stealth && !u.detected) teamCol.lerp(new THREE.Color(0x0d2016), 0.6);
       rec.mesh.setColorAt(rec.slot, teamCol);
       rec.mesh.instanceMatrix.needsUpdate = true;
       if (rec.mesh.instanceColor) rec.mesh.instanceColor.needsUpdate = true;
@@ -477,6 +495,35 @@ export class Renderer {
     this.mineShown = mi2;
     this.mineMesh.instanceMatrix.needsUpdate = true;
 
+    // Метки наводчика
+    let ki = 0;
+    const pulse = 1 + 0.18 * Math.sin(world.time * 6);
+    for (const u of world.units) {
+      if (!u.alive || world.time >= u.markedUntil) continue;
+      if (u.team !== 0 && world.fogAt(u.x, u.z) < 2) continue;
+      d.position.set(u.x, UNIT_Y[u.kind] + 1.15, u.z);
+      d.rotation.set(0, world.time * 3, 0);
+      d.scale.setScalar(0.55 * pulse);
+      d.updateMatrix();
+      this.markerMesh.setMatrixAt(ki++, d.matrix);
+      if (ki >= 160) break;
+    }
+    if (ki < 160) {
+      for (const b of world.buildings) {
+        if (!b.alive || world.time >= b.markedUntil) continue;
+        if (b.team !== 0 && world.fogAt(b.x, b.z) < 1) continue;
+        d.position.set(b.x, 5.4, b.z);
+        d.rotation.set(0, world.time * 3, 0);
+        d.scale.setScalar(1.15 * pulse);
+        d.updateMatrix();
+        this.markerMesh.setMatrixAt(ki++, d.matrix);
+        if (ki >= 160) break;
+      }
+    }
+    for (let i = ki; i < this.markerShown; i++) this.markerMesh.setMatrixAt(i, ZERO);
+    this.markerShown = ki;
+    this.markerMesh.instanceMatrix.needsUpdate = true;
+
     // Здания
     const seen = new Set<number>();
     for (const b of world.buildings) {
@@ -503,6 +550,10 @@ export class Renderer {
         g.visible = true;
         const head = g.userData.head as THREE.Group | undefined;
         if (head) head.rotation.y = b.angle;
+        if (world.time < b.onlineUntil && Math.random() < 0.3) {
+          // отключённое взломом здание искрит и дымит
+          this.particles.spawn(b.x + rand(-2, 2), 3.4, b.z + rand(-2, 2), rand(-0.3, 0.3), rand(0.8, 1.6), rand(-0.3, 0.3), 0.7, 1, 0.5, 0.15);
+        }
       }
     }
     for (const [id, g] of this.buildingMeshes) {

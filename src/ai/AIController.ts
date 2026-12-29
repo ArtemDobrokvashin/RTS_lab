@@ -93,6 +93,12 @@ export class AIController {
         }
       });
 
+      // Орбита врага: ретранслятор на связи — удар по штабу игрока
+      if (this.world.superReady(this.team) && Math.random() < 0.5) {
+        const phq = this.world.buildings.find((b) => b.team === enemyTeam && b.kind === 'hq' && b.alive);
+        if (phq) this.world.solarStrike(this.team, phq.x, phq.z);
+      }
+
       if (invaders.length >= 2) {
         this.state = 'defend';
       } else if (

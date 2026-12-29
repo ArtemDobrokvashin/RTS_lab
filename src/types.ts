@@ -2,8 +2,8 @@
 
 export type Team = 0 | 1;
 
-export type UnitKind = 'rifleman' | 'apc' | 'harvester' | 'drone' | 'arty' | 'minelayer' | 'stalker';
-export type BuildingKind = 'hq' | 'refinery' | 'barracks' | 'factory' | 'power' | 'turret' | 'uplink' | 'totem';
+export type UnitKind = 'rifleman' | 'apc' | 'harvester' | 'drone' | 'arty' | 'minelayer' | 'stalker' | 'saboteur' | 'hacker' | 'marker';
+export type BuildingKind = 'hq' | 'refinery' | 'barracks' | 'factory' | 'power' | 'turret' | 'uplink' | 'totem' | 'cell';
 
 export type FactionId = 'helios' | 'coalition' | 'storm';
 
@@ -50,6 +50,7 @@ export interface Unit {
   stealth: boolean; // «Тень»: невидима, пока враг не подойдёт вплотную
   detected: boolean; // стелс обнаружен ближайшим врагом (обновляет туман войны)
   mineCd: number; // перезарядка постановки мин (минёр)
+  markedUntil: number; // цель подсвечена наводчиком до этого времени мира
   selected: boolean;
   alive: boolean;
   holdPosition: boolean;
@@ -70,6 +71,8 @@ export interface Building {
   underConstruction: boolean;
   buildTimer: number;
   queue: UnitKind[];
+  markedUntil: number; // цель наводчика (урон x1.5)
+  onlineUntil: number; // здание отключено взломом до этого времени
   queueTimer: number;
   cooldown: number;
   angle: number;
@@ -96,6 +99,7 @@ export interface Projectile {
   damage: number;
   team: Team;
   alive: boolean;
+  srcKind?: UnitKind; // кто стрелял (анти-зданий множитель подрывника)
 }
 
 export interface Mine {

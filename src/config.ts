@@ -33,6 +33,7 @@ export interface UnitDef {
   vehicle: boolean;
   canHarvest: boolean;
   stealth?: boolean; // невидимость, пока враг не подойдёт вплотную
+  antiBuilding?: number; // множитель урона по зданиям (подрывник)
   desc: string;
 }
 
@@ -78,6 +79,24 @@ export const UNIT_DEFS: Record<UnitKind, UnitDef> = {
     hp: 130, speed: 5.6, radius: 0.45, range: 7.5, damage: 19, fireRate: 1.6,
     projectileSpeed: 55, sight: 14, vehicle: false, canHarvest: false, stealth: true,
     desc: 'Невидима, пока враг не подойдёт вплотную. Просачивается в тыл. Только Дети бури.',
+  },
+  saboteur: {
+    kind: 'saboteur', name: 'Подрывник', cost: 600, buildTime: 10,
+    hp: 180, speed: 6.4, radius: 0.5, range: 8, damage: 15, fireRate: 1.2,
+    projectileSpeed: 50, sight: 13, vehicle: false, canHarvest: false, antiBuilding: 3,
+    desc: 'Диверсант. По зданиям бьёт втрое сильнее. Теневая ячейка.',
+  },
+  hacker: {
+    kind: 'hacker', name: 'Взломщик «Призрак»', cost: 550, buildTime: 9,
+    hp: 120, speed: 6.6, radius: 0.45, range: 0, damage: 0, fireRate: 0,
+    projectileSpeed: 0, sight: 13, vehicle: false, canHarvest: false, stealth: true,
+    desc: 'Невидимка. Клик по зданию врага — проникновение: здание офлайн на 60 с (комбинат отдаст 1200 Светоча). Исчезает внутри.',
+  },
+  marker: {
+    kind: 'marker', name: 'Наводчик «Око»', cost: 450, buildTime: 8,
+    hp: 110, speed: 6.2, radius: 0.45, range: 0, damage: 0, fireRate: 0,
+    projectileSpeed: 0, sight: 20, vehicle: false, canHarvest: false,
+    desc: 'Маркирует всё, что видит: следующий урон по помеченным целям +50% на 25 с.',
   },
 };
 
@@ -143,9 +162,15 @@ export const BUILDING_DEFS: Record<BuildingKind, BuildingDef> = {
     hp: 500, w: 3, h: 3, power: -30, sight: 16,
     desc: 'Призывает песчаную бурю: враг тормозит и стреляет хуже. Только Дети бури.',
   },
+  cell: {
+    kind: 'cell', name: 'Теневая ячейка', cost: 900, buildTime: 14,
+    hp: 600, w: 3, h: 3, power: -40, sight: 16,
+    trains: ['saboteur', 'hacker', 'marker'],
+    desc: 'Готовит диверсантов Sabotage-слоя: подрывника, взломщика и наводчика.',
+  },
 };
 
-export const BUILD_ORDER: BuildingKind[] = ['refinery', 'barracks', 'factory', 'power', 'turret', 'uplink', 'totem'];
+export const BUILD_ORDER: BuildingKind[] = ['refinery', 'barracks', 'factory', 'power', 'turret', 'uplink', 'totem', 'cell'];
 
 // ── Экономика ─────────────────────────────────────────────────────────
 export const ECON = {

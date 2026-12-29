@@ -158,7 +158,7 @@ export class HUD {
     const map = new Map<string, number>();
     for (const u of us) map.set(u.kind, (map.get(u.kind) ?? 0) + 1);
     for (const [k, v] of map) counts.push(`${k}:${v}`);
-    const q = b ? `${b.id}:${b.kind}:${b.queue.length}:${Math.ceil(b.buildTimer)}` : 'none';
+    const q = b ? `${b.id}:${b.kind}:${b.queue.length}:${Math.ceil(b.buildTimer)}:${Math.ceil(Math.max(0, b.onlineUntil - world.time))}` : 'none';
     const sc = world.superCd[0] > 9000 ? 99 : world.superCd[0] <= 0 ? 0 : Math.ceil(world.superCd[0] / 5);
     const sc2 = world.stormCd[0] > 9000 ? 99 : world.stormCd[0] <= 0 ? 0 : Math.ceil(world.stormCd[0] / 5);
     return `${q}|${counts.join(',')}|${this.game.buildMode}|s${sc}|t${sc2}`;
@@ -247,6 +247,9 @@ export class HUD {
         status = `Строительство: ${pct}%`;
       } else {
         status = `Прочность: ${Math.ceil(b.hp)} / ${b.maxHp}`;
+      }
+      if (world.time < b.onlineUntil) {
+        status += ` · <span style="color:#ff5a3c">ОТКЛЮЧЕНО ${Math.ceil(b.onlineUntil - world.time)} c (взлом)</span>`;
       }
       let queue = '';
       if (b.queue.length > 0) {

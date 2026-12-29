@@ -69,7 +69,7 @@ export class World {
       state: 'idle', flow: null, flowTx: x, flowTz: z, tx: x, tz: z,
       targetUnitId: -1, targetBuildingId: -1, nodeId: -1, homeId: -1,
       cooldown: 0, carry: 0, gatherTimer: 0, selected: false, alive: true, holdPosition: false,
-      stealth: def.stealth ?? false, detected: false, mineCd: 0,
+      stealth: def.stealth ?? false, detected: false, mineCd: 0, markedUntil: 0,
     };
     this.units.push(u);
     this.unitMap.set(u.id, u);
@@ -119,7 +119,7 @@ export class World {
       hp: Math.round(def.hp * FACTIONS[this.factions[team]].buildingHpMult),
       maxHp: Math.round(def.hp * FACTIONS[this.factions[team]].buildingHpMult),
       underConstruction: !instant, buildTimer: instant ? 0 : def.buildTime,
-      queue: [], queueTimer: 0, cooldown: 0, angle: 0, selected: false, alive: true,
+      queue: [], queueTimer: 0, cooldown: 0, angle: 0, selected: false, alive: true, markedUntil: 0, onlineUntil: 0,
     };
     for (let i = 0; i < def.w; i++) {
       for (let j = 0; j < def.h; j++) this.grid.setBlocked(cx + i, cz + j, true);
@@ -155,6 +155,7 @@ export class World {
   queueUnit(b: Building, kind: UnitKind): boolean {
     const def = UNIT_DEFS[kind];
     if (!isActive(b)) return false;
+    if (this.time < b.onlineUntil) return false; // здание отключено взломом
     const bdef = BUILDING_DEFS[b.kind];
     if (!bdef.trains || !bdef.trains.includes(kind)) return false;
     const fu = FACTION_UNITS[kind];
@@ -171,7 +172,7 @@ export class World {
     this.powerProduced = [0, 0];
     this.powerConsumed = [0, 0];
     for (const b of this.buildings) {
-      if (!b.alive || b.underConstruction) continue;
+      if (!b.alive || b.underConstruction || this.time < b.onlineUntil) continue;
       const p = BUILDING_DEFS[b.kind].power;
       if (p >= 0) this.powerProduced[b.team] += p;
       else this.powerConsumed[b.team] += -p;
@@ -254,7 +255,9 @@ export class World {
 
   // ── Супероружие «Солнечный удар» ─────────────────────────────────────
   hasUplinkActive(team: Team): boolean {
-    return this.buildings.some((b) => b.alive && !b.underConstruction && b.team === team && b.kind === 'uplink');
+    return this.buildings.some(
+      (b) => b.alive && !b.underConstruction && this.time >= b.onlineUntil && b.team === team && b.kind === 'uplink',
+    );
   }
 
   superReady(team: Team): boolean {
@@ -358,7 +361,7 @@ export class World {
   stormReady(team: Team): boolean {
     return (
       this.stormCd[team] <= 0 &&
-      this.buildings.some((b) => b.alive && !b.underConstruction && b.team === team && b.kind === 'totem')
+      this.buildings.some((b) => b.alive && !b.underConstruction && this.time >= b.onlineUntil && b.team === team && b.kind === 'totem')
     );
   }
 
@@ -372,6 +375,28 @@ export class World {
       'warn',
     );
     return true;
+  }
+
+  private rectDist(x: number, z: number, b: Building): number {
+    const dx = Math.max(0, Math.abs(x - b.x) - (b.w * CELL) / 2);
+    const dz = Math.max(0, Math.abs(z - b.z) - (b.h * CELL) / 2);
+    return Math.hypot(dx, dz);
+  }
+
+  /** Взломщик растворился внутри здания: оно офлайн на 60 с; комбинат отдаёт Светоч. */
+  private infiltrateBuilding(hacker: Unit, b: Building): void {
+    hacker.alive = false;
+    hacker.selected = false;
+    this.unitMap.delete(hacker.id);
+    b.onlineUntil = this.time + 60;
+    const name = BUILDING_DEFS[b.kind].name;
+    if (b.kind === 'refinery') {
+      this.credits[hacker.team] += 1200;
+      this.events.onEvent?.(`Взлом: ${name} перечисляет вам 1200 Светоча`, 'warn');
+    } else {
+      this.events.onEvent?.(`Взлом: ${name} отключён на 60 секунд`, 'warn');
+    }
+    this.events.onHit?.(b.x, 2, b.z);
   }
 
   private rebuildHash(): void {
@@ -391,6 +416,8 @@ export class World {
       return;
     }
     const def = BUILDING_DEFS[b.kind];
+
+    if (this.time < b.onlineUntil) return; // взломано: производство и огонь молчат
 
     if (def.trains && b.queue.length > 0) {
       const kind = b.queue[0];
@@ -424,6 +451,23 @@ export class World {
   private updateUnit(u: Unit, dt: number): void {
     u.cooldown = Math.max(0, u.cooldown - dt);
     if (u.mineCd > 0) u.mineCd -= dt;
+
+    // Наводчик маркирует всё, что видит: следующий входящий урон по цели +50%
+    if (u.kind === 'marker') {
+      const scratchM = this.scratch;
+      this.hash.queryRadius(u.x, u.z, u.sight, scratchM);
+      for (const id of scratchM) {
+        const o = this.unitMap.get(id);
+        if (o && o.alive && o.team !== u.team && dist(o.x, o.z, u.x, u.z) <= u.sight) {
+          o.markedUntil = this.time + 25;
+        }
+      }
+      for (const b of this.buildings) {
+        if (b.alive && b.team !== u.team && this.rectDist(u.x, u.z, b) <= u.sight) {
+          b.markedUntil = this.time + 25;
+        }
+      }
+    }
     switch (u.state) {
       case 'move':
         if (this.followFlow(u, dt)) u.state = 'idle';
@@ -630,14 +674,26 @@ export class World {
     t: { kind: 'unit' | 'building'; id: number; x: number; z: number },
     dt: number,
   ): void {
+    if (u.kind === 'hacker' && t.kind === 'building') {
+      const b = this.buildingMap.get(t.id);
+      if (!b || !b.alive) return;
+      if (isActive(b) && this.rectDist(u.x, u.z, b) < 2.6) {
+        this.infiltrateBuilding(u, b);
+        return;
+      }
+      u.tx = b.x;
+      u.tz = b.z;
+      this.followFlow(u, dt);
+      return;
+    }
     const d = dist(u.x, u.z, t.x, t.z);
     if (d <= u.range) {
       u.angle = Math.atan2(t.x - u.x, t.z - u.z);
       if (u.cooldown <= 0 && u.damage > 0) {
         const stormSlow = this.stormTimer > 0 && u.team !== this.stormTeam ? 1.8 : 1;
         u.cooldown = (1 / u.fireRate) * stormSlow;
-        if (t.kind === 'unit') this.fireProjectile(u.team, u.x, 1.2, u.z, t.id, -1, u.projectileSpeed, u.damage);
-        else this.fireProjectile(u.team, u.x, 1.2, u.z, -1, t.id, u.projectileSpeed, u.damage);
+        if (t.kind === 'unit') this.fireProjectile(u.team, u.x, 1.2, u.z, t.id, -1, u.projectileSpeed, u.damage, u.kind);
+        else this.fireProjectile(u.team, u.x, 1.2, u.z, -1, t.id, u.projectileSpeed, u.damage, u.kind);
         this.events.onShoot?.(u.x, u.z);
       }
     } else {
@@ -650,11 +706,11 @@ export class World {
   fireProjectile(
     team: Team, x: number, y: number, z: number,
     targetUnitId: number, targetBuildingId: number,
-    speed: number, damage: number,
+    speed: number, damage: number, srcKind?: UnitKind,
   ): void {
     if (this.projectiles.length >= MAX_PROJECTILES) return;
     this.projectiles.push({
-      id: nextId++, x, y, z, targetUnitId, targetBuildingId, speed, damage, team, alive: true,
+      id: nextId++, x, y, z, targetUnitId, targetBuildingId, speed, damage, team, alive: true, srcKind,
     });
   }
 
@@ -687,7 +743,10 @@ export class World {
       const step = p.speed * dt;
       if (d <= step + 0.4) {
         if (p.targetUnitId >= 0) this.damageUnit(p.targetUnitId, p.damage);
-        else this.damageBuilding(p.targetBuildingId, p.damage);
+        else {
+          const mult = p.srcKind ? (UNIT_DEFS[p.srcKind].antiBuilding ?? 1) : 1;
+          this.damageBuilding(p.targetBuildingId, p.damage * mult);
+        }
         p.alive = false;
         this.events.onHit?.(tx, ty, tz);
       } else {
@@ -701,6 +760,7 @@ export class World {
   damageUnit(id: number, dmg: number): void {
     const u = this.unitMap.get(id);
     if (!u || !u.alive) return;
+    if (this.time < u.markedUntil) dmg *= 1.5; // цель подсвечена наводчиком
     u.hp -= dmg;
     if (u.hp <= 0) {
       u.alive = false;
@@ -712,6 +772,7 @@ export class World {
   damageBuilding(id: number, dmg: number): void {
     const b = this.buildingMap.get(id);
     if (!b || !b.alive) return;
+    if (this.time < b.markedUntil) dmg *= 1.5; // цель подсвечена наводчиком
     b.hp -= dmg;
     if (b.hp <= 0) {
       this.events.onDeath?.(b.x, 2, b.z, true);

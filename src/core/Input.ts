@@ -156,6 +156,9 @@ export class Input {
       case 'Digit7':
         this.game.hotkeyBuild(6);
         break;
+      case 'Digit8':
+        this.game.hotkeyBuild(7);
+        break;
     }
   };
 

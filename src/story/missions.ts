@@ -12,7 +12,7 @@ export interface MissionDef {
   winText: string;
   loseText: string;
   // 'destroyHq' — классика RA2; позже: holdPoint / escort / defendTimer / sabotage
-  winKind: 'destroyHq' | 'holdNodes';
+  winKind: 'destroyHq' | 'holdNodes' | 'destroyRelays';
   holdCount?: number; // сколько узлов удерживать (holdNodes)
   holdTime?: number; // секунд удержания до победы
   locked?: boolean; // миссия ещё в разработке
@@ -58,11 +58,10 @@ export const MISSIONS: MissionDef[] = [
       'Архонт вышел на прямую связь. Он предлагает «слияние» — и гарантирует, что пустыня прекратит войну.\n\n' +
       'Цена вопроса станет ясна позже. А пока уничтожьте оба его ретранслятора.',
     objective: 'Уничтожь ретрансляторы Архонта',
-    locked: true,
     introRadio: ['Архонт: «Майор. Мы уже встречались. Во всех ваших воспоминаниях».'],
     winText: 'Ретрансляторы молчат. Вопрос выбора остался.',
     loseText: 'Связь потеряна. Архонт удаляется улыбаясь.',
-    winKind: 'destroyHq',
+    winKind: 'destroyRelays',
   },
 ];
 

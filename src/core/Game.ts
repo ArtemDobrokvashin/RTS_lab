@@ -31,6 +31,8 @@ export class Game {
   private holdProgress = 0;
   private holdHalfFired = false;
   private shrines: ResourceNode[] = [];
+  private relayHalfFired = false;
+  private relayPositions: { x: number; z: number }[] = [];
 
   private accum = 0;
   private over = false;
@@ -286,11 +288,33 @@ export class Game {
     else this.audio.error();
   }
 
+  private placeRelay(wx: number, wz: number): Building | null {
+    const c = this.world.grid.worldToCell(wx, wz);
+    for (let r = 0; r < 22; r++) {
+      for (let i = -r; i <= r; i++) {
+        for (let j = -r; j <= r; j++) {
+          if (Math.max(Math.abs(i), Math.abs(j)) !== r) continue;
+          const b = this.world.placeBuilding('uplink', TEAM_ENEMY, c.cx + i, c.cz + j, true);
+          if (b) return b;
+        }
+      }
+    }
+    return null;
+  }
+
   private begin(): void {
     this.mission = getMission(this.missionId);
     this.world.factions[TEAM_PLAYER] = this.factionId;
+    // «Выбор»: Архонт обжился на трофейной технике ГЕЛИОСа — у врага орбита
+    if (this.mission.winKind === 'destroyRelays') this.world.factions[TEAM_ENEMY] = 'helios';
     this.world.setup();
     this.renderer.buildStatic(this.world);
+    if (this.mission.winKind === 'destroyRelays') {
+      for (const [x, z] of [[0, -58], [0, 58]] as [number, number][]) {
+        const b = this.placeRelay(x, z);
+        if (b) this.relayPositions.push({ x: b.x, z: b.z });
+      }
+    }
     if (this.mission.winKind === 'holdNodes') {
       const spots: [number, number][] = [[0, 0], [24, -18], [-24, 18]];
       this.shrines = spots.map(([x, z]) => {
@@ -394,6 +418,24 @@ export class Game {
     if (this.mission.winKind === 'destroyHq') {
       const enemyHq = this.world.buildings.find((b) => b.team === TEAM_ENEMY && b.kind === 'hq' && b.alive);
       if (!enemyHq) this.endGame(true);
+      return;
+    }
+    if (this.mission.winKind === 'destroyRelays') {
+      const alive = this.world.buildings.filter((b) => b.team === TEAM_ENEMY && b.kind === 'uplink' && b.alive);
+      this.hud.setObjective(`Ретрансляторы Архонта: осталось ${alive.length}`);
+      if (alive.length === 0) {
+        this.endGame(true);
+        return;
+      }
+      if (alive.length === 1 && !this.relayHalfFired) {
+        this.relayHalfFired = true;
+        const gone = this.relayPositions.find(
+          (pos) => !alive.some((b) => Math.abs(b.x - pos.x) < 1 && Math.abs(b.z - pos.z) < 1),
+        );
+        if (gone) this.renderer.stormBurst(gone.x, gone.z);
+        this.hud.log('Архонт: «Минус один. Майор, вы торгуетесь с небом — а небо торгуется с вами»', 'radio');
+        this.audio.alarm();
+      }
       return;
     }
 
