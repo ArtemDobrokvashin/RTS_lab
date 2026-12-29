@@ -55,6 +55,10 @@ export class Input {
         if (g) this.game.tryPlace(g.x, g.z);
         return;
       }
+      if (this.game.superMode) {
+        if (g) this.game.castSuper(g.x, g.z);
+        return;
+      }
       if (this.game.attackMode) {
         if (g) this.game.commandAttackMove(g.x, g.z);
         this.game.attackMode = false;
@@ -122,9 +126,13 @@ export class Input {
         if (this.game.buildMode) this.game.setBuildMode(null);
         else this.game.clearSelection();
         this.game.attackMode = false;
+        this.game.superMode = false;
         break;
       case 'KeyA':
-        if (!e.repeat) this.game.attackMode = true;
+        if (!e.repeat) {
+          this.game.attackMode = true;
+          this.game.superMode = false;
+        }
         break;
       case 'KeyS':
         this.game.stopSelected();
@@ -141,6 +149,9 @@ export class Input {
       case 'Digit4':
       case 'Digit5':
         this.game.hotkeyBuild(Number(e.code.slice(-1)) - 1);
+        break;
+      case 'Digit6':
+        this.game.hotkeyBuild(5);
         break;
     }
   };

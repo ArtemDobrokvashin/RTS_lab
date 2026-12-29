@@ -3,7 +3,7 @@ import { FlowField } from './Pathfinding';
 import { SpatialHash, dist, dist2, rand, randInt, clamp } from '../util';
 import {
   UNIT_DEFS, BUILDING_DEFS, ECON, TEAM_PLAYER, TEAM_ENEMY, MAX_UNITS, MAX_PROJECTILES,
-  CELL, HALF_W, HALF_H,
+  CELL, HALF_W, HALF_H, GRID_W, GRID_H, SUPER,
 } from '../config';
 import type { Unit, Building, ResourceNode, Projectile, UnitKind, BuildingKind, Team } from '../types';
 import { isActive } from '../types';
@@ -16,6 +16,8 @@ export interface WorldEvents {
   onHit?: (x: number, y: number, z: number) => void;
   onDeath?: (x: number, y: number, z: number, big: boolean) => void;
   onDeliver?: (amount: number) => void;
+  onStrikeWarn?: (x: number, z: number) => void; // цель помечена, удар через SUPER.delay
+  onStrike?: (x: number, z: number) => void; // удар произошёл
 }
 
 export class World {
@@ -38,6 +40,15 @@ export class World {
   private buildingMap = new Map<number, Building>();
   private scratch: number[] = [];
   private cleanupTimer = 0;
+
+  // Туман войны (взгляд игрока): 0 — не разведано, 1 — разведано, 2 — видно сейчас
+  fog = new Uint8Array(GRID_W * GRID_H);
+  fogVersion = 0;
+  private fogTimer = 0;
+
+  // Супероружие «Солнечный удар»: секунды до готовности (>9000 — нет ретранслятора)
+  superCd: number[] = [9999, 9999];
+  private pendingStrikes: { x: number; z: number; timer: number; team: Team }[] = [];
 
   // ── Спавн ────────────────────────────────────────────────────────────
   spawnUnit(kind: UnitKind, team: Team, x: number, z: number): Unit {
@@ -103,6 +114,7 @@ export class World {
     }
     this.buildings.push(b);
     this.buildingMap.set(b.id, b);
+    if (kind === 'uplink' && this.superCd[team] > SUPER.chargeTime) this.superCd[team] = SUPER.chargeTime;
     return b;
   }
 
@@ -113,6 +125,9 @@ export class World {
       for (let j = 0; j < b.h; j++) this.grid.setBlocked(b.cx + i, b.cz + j, false);
     }
     this.buildingMap.delete(b.id);
+    if (b.kind === 'uplink' && !this.buildings.some((o) => o.alive && o.team === b.team && o.kind === 'uplink')) {
+      this.superCd[b.team] = 9999;
+    }
     this.events.onEvent?.(`${BUILDING_DEFS[b.kind].name} потерян`, 'warn');
   }
 
@@ -155,6 +170,12 @@ export class World {
     for (const u of this.units) if (u.alive) this.updateUnit(u, dt);
     this.applySeparation();
     this.updateProjectiles(dt);
+    this.updateSuper(dt);
+    this.fogTimer += dt;
+    if (this.fogTimer >= 0.4) {
+      this.fogTimer = 0;
+      this.updateFog();
+    }
 
     this.cleanupTimer += dt;
     if (this.cleanupTimer > 0.5) {
@@ -162,6 +183,91 @@ export class World {
       if (this.units.some((u) => !u.alive)) this.units = this.units.filter((u) => u.alive);
       if (this.buildings.some((b) => !b.alive)) this.buildings = this.buildings.filter((b) => b.alive);
       if (this.projectiles.some((p) => !p.alive)) this.projectiles = this.projectiles.filter((p) => p.alive);
+    }
+  }
+
+  // ── Туман войны ──────────────────────────────────────────────────────
+  updateFog(): void {
+    const fog = this.fog;
+    for (let i = 0; i < fog.length; i++) if (fog[i] === 2) fog[i] = 1;
+    const stamp = (x: number, z: number, sight: number): void => {
+      const r = sight / CELL;
+      const c = this.grid.worldToCell(x, z);
+      const x0 = Math.max(0, Math.floor(c.cx - r));
+      const x1 = Math.min(GRID_W - 1, Math.ceil(c.cx + r));
+      const z0 = Math.max(0, Math.floor(c.cz - r));
+      const z1 = Math.min(GRID_H - 1, Math.ceil(c.cz + r));
+      for (let cz = z0; cz <= z1; cz++) {
+        const dz = cz - c.cz;
+        for (let cx = x0; cx <= x1; cx++) {
+          const dx = cx - c.cx;
+          if (dx * dx + dz * dz <= r * r) fog[cz * GRID_W + cx] = 2;
+        }
+      }
+    };
+    for (const u of this.units) if (u.alive && u.team === TEAM_PLAYER) stamp(u.x, u.z, u.sight);
+    for (const b of this.buildings) {
+      if (b.alive && b.team === TEAM_PLAYER) stamp(b.x, b.z, BUILDING_DEFS[b.kind].sight ?? 15);
+    }
+    this.fogVersion++;
+  }
+
+  fogAt(x: number, z: number): number {
+    const c = this.grid.worldToCell(x, z);
+    if (!this.grid.inBounds(c.cx, c.cz)) return 0;
+    return this.fog[c.cz * GRID_W + c.cx];
+  }
+
+  // ── Супероружие «Солнечный удар» ─────────────────────────────────────
+  hasUplinkActive(team: Team): boolean {
+    return this.buildings.some((b) => b.alive && !b.underConstruction && b.team === team && b.kind === 'uplink');
+  }
+
+  superReady(team: Team): boolean {
+    return this.superCd[team] <= 0 && this.hasUplinkActive(team);
+  }
+
+  solarStrike(team: Team, x: number, z: number): boolean {
+    if (!this.superReady(team)) return false;
+    this.superCd[team] = SUPER.cooldown;
+    this.pendingStrikes.push({ x, z, timer: SUPER.delay, team });
+    this.events.onStrikeWarn?.(x, z);
+    return true;
+  }
+
+  private updateSuper(dt: number): void {
+    for (const team of [TEAM_PLAYER, TEAM_ENEMY] as Team[]) {
+      if (this.superCd[team] > 9000) continue;
+      const before = this.superCd[team];
+      this.superCd[team] -= dt;
+      if (before > 0 && this.superCd[team] <= 0 && this.hasUplinkActive(team)) {
+        this.events.onEvent?.(
+          team === TEAM_PLAYER ? '«Солнечный удар» готов — орбита на связи' : 'Орбитальная группировка противника активна',
+          'warn',
+        );
+      }
+    }
+    for (let i = this.pendingStrikes.length - 1; i >= 0; i--) {
+      const st = this.pendingStrikes[i];
+      st.timer -= dt;
+      if (st.timer > 0) continue;
+      this.pendingStrikes.splice(i, 1);
+      this.applyStrike(st.x, st.z, st.team);
+      this.events.onStrike?.(st.x, st.z);
+    }
+  }
+
+  private applyStrike(x: number, z: number, team: Team): void {
+    const enemy: Team = team === TEAM_PLAYER ? TEAM_ENEMY : TEAM_PLAYER;
+    for (const u of this.units) {
+      if (!u.alive || u.team !== enemy) continue;
+      if (dist(u.x, u.z, x, z) < SUPER.radius + u.radius) this.damageUnit(u.id, SUPER.damageUnits);
+    }
+    for (const b of this.buildings) {
+      if (!b.alive || b.team !== enemy) continue;
+      const dx = Math.max(0, Math.abs(b.x - x) - (b.w * CELL) / 2);
+      const dz = Math.max(0, Math.abs(b.z - z) - (b.h * CELL) / 2);
+      if (Math.hypot(dx, dz) < SUPER.radius) this.damageBuilding(b.id, SUPER.damageBuildings);
     }
   }
 
@@ -678,6 +784,7 @@ export class World {
     // Базы
     this.buildBase(TEAM_PLAYER, baseP.cx, baseP.cz);
     this.buildBase(TEAM_ENEMY, baseE.cx, baseE.cz);
+    this.updateFog();
   }
 
   private buildBase(team: Team, cx: number, cz: number): void {

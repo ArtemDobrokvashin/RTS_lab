@@ -61,6 +61,12 @@ export class AIController {
       }
     }
 
+    // Лёгкие дроны — разведка и добивание, эконом-класс волн
+    if (this.world.credits[this.team] > 900) {
+      const br = myBuildings.find((b) => b.kind === 'barracks' && isActive(b));
+      if (br && br.queue.length < 2) this.world.queueUnit(br, 'drone');
+    }
+
     // Радио-помехи (чёрный юмор)
     this.radioTimer -= dt;
     if (this.radioTimer <= 0) {
@@ -76,6 +82,10 @@ export class AIController {
       const invaders = enemies.filter((e) => dist(e.x, e.z, baseX, baseZ) < 48);
       if (invaders.length >= 2) {
         this.state = 'defend';
+      } else if (army.length >= 6 && this.world.credits[this.team] > 1700 && Math.random() < 0.4) {
+        const f = factories[0];
+        if (f && f.queue.length < 1) this.world.queueUnit(f, 'arty');
+        this.state = 'train';
       } else if (army.length >= 8 && this.waveTimer <= 0) {
         this.state = 'attack';
         this.waveTimer = 55;

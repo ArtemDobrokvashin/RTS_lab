@@ -4,9 +4,15 @@ import type { Game } from '../core/Game';
 import type { Building, UnitKind } from '../types';
 import { isActive } from '../types';
 import type { Minimap } from '../core/Minimap';
+import type { MissionDef } from '../story/missions';
 
 function el<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
+}
+
+function fmtCd(sec: number): string {
+  const t = Math.max(0, Math.ceil(sec));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
 }
 
 export class HUD {
@@ -26,6 +32,8 @@ export class HUD {
   private buildBarEl = el('buildbar');
   private overlayEl = el('overlay');
   private muteBtn = el('mutebtn');
+  private superEl = el('super');
+  private briefEl = el('briefing');
 
   private buildButtons: { kind: string; btn: HTMLButtonElement; cost: number }[] = [];
   private lastSig = '';
@@ -83,6 +91,20 @@ export class HUD {
     btn.onclick = () => window.location.reload();
   }
 
+  showBriefing(m: MissionDef, onStart: () => void): void {
+    const h1 = this.briefEl.querySelector('h1')!;
+    h1.textContent = m.title;
+    const par = this.briefEl.querySelector('p')!;
+    par.textContent = m.briefing;
+    const btn = this.briefEl.querySelector('button')!;
+    btn.textContent = m.startLabel ?? 'В бой';
+    this.briefEl.className = 'show';
+    btn.onclick = () => {
+      this.briefEl.className = '';
+      onStart();
+    };
+  }
+
   private signature(world: World): string {
     const b = this.game.selectedBuilding();
     const us = this.game.selectedUnits();
@@ -91,7 +113,8 @@ export class HUD {
     for (const u of us) map.set(u.kind, (map.get(u.kind) ?? 0) + 1);
     for (const [k, v] of map) counts.push(`${k}:${v}`);
     const q = b ? `${b.id}:${b.kind}:${b.queue.length}:${Math.ceil(b.buildTimer)}` : 'none';
-    return `${q}|${counts.join(',')}|${this.game.buildMode}`;
+    const sc = world.superCd[0] > 9000 ? 99 : world.superCd[0] <= 0 ? 0 : Math.ceil(world.superCd[0] / 5);
+    return `${q}|${counts.join(',')}|${this.game.buildMode}|s${sc}`;
   }
 
   update(world: World, dt: number): void {
@@ -109,6 +132,18 @@ export class HUD {
     this.clockEl.textContent = `${mm}:${ss}`;
 
     this.muteBtn.textContent = this.game.audio.isMuted ? '✕' : '♪';
+
+    const scd = world.superCd[0];
+    if (scd > 9000) {
+      this.superEl.textContent = '☀ —';
+      this.superEl.style.color = '';
+    } else if (scd <= 0) {
+      this.superEl.textContent = '☀ ГОТОВ';
+      this.superEl.style.color = '#ffd979';
+    } else {
+      this.superEl.textContent = `☀ ${fmtCd(scd)}`;
+      this.superEl.style.color = '';
+    }
 
     for (const b of this.buildButtons) {
       const active = this.game.buildMode === b.kind;
@@ -165,6 +200,20 @@ export class HUD {
           });
           this.cmdRowEl.appendChild(btn);
         }
+      }
+
+      if (b.kind === 'uplink') {
+        const ready = world.superReady(0);
+        const btn = document.createElement('button');
+        btn.className = 'cmd';
+        btn.textContent = ready ? '☀ Солнечный удар' : `☀ Зарядка ${fmtCd(world.superCd[0])}`;
+        btn.disabled = !ready || b.underConstruction;
+        btn.title = 'Орбитальный удар по площади. После выбора — клик по земле (Esc — отмена).';
+        btn.addEventListener('click', () => {
+          this.game.audio.ensure();
+          this.game.armSuper();
+        });
+        this.cmdRowEl.appendChild(btn);
       }
       return;
     }

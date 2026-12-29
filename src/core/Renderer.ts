@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 import {
   WORLD_W, WORLD_H, CELL, MAX_UNITS, MAX_PROJECTILES,
-  TEAM_COLORS, BUILDING_DEFS, ECON,
+  TEAM_COLORS, BUILDING_DEFS, ECON, GRID_W, GRID_H, SUPER,
 } from '../config';
 import type { World } from '../sim/World';
 import type { Unit, Building, UnitKind, BuildingKind, Team } from '../types';
 import { isActive } from '../types';
 import { rand } from '../util';
 
-const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65 };
+const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65, drone: 1.7, arty: 0.55 };
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
 function makeGroundTexture(): THREE.CanvasTexture {
@@ -152,6 +152,19 @@ export class Renderer {
   private barCount = 0;
   private projCount = 0;
 
+  // Туман войны: полотно по клеткам сетки
+  private fogCanvas!: HTMLCanvasElement;
+  private fogCtx!: CanvasRenderingContext2D;
+  private fogImg!: ImageData;
+  private fogTex!: THREE.CanvasTexture;
+  private lastFogVersion = -1;
+
+  // Эффекты «Солнечного удара»: луч-целеуказатель и вспышка попадания
+  private strikes: { beam: THREE.Mesh; ring: THREE.Mesh; phase: 'warn' | 'impact'; t: number }[] = [];
+  private beamGeo = new THREE.CylinderGeometry(1, 1.5, 80, 14, 1, true);
+  private ringGeo = new THREE.RingGeometry(0.88, 1, 40);
+  private strikeClock = 0;
+
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -177,17 +190,42 @@ export class Renderer {
     ground.rotation.x = -Math.PI / 2;
     this.scene.add(ground);
 
+    // Туман войны: полупрозрачная плоскость над землёй, текстура по клеткам мира.
+    // Ориентация: canvas row 0 (верх) соответствует cz = 0 (север, z = -HALF).
+    this.fogCanvas = document.createElement('canvas');
+    this.fogCanvas.width = GRID_W;
+    this.fogCanvas.height = GRID_H;
+    this.fogCtx = this.fogCanvas.getContext('2d')!;
+    this.fogImg = this.fogCtx.createImageData(GRID_W, GRID_H);
+    this.fogTex = new THREE.CanvasTexture(this.fogCanvas);
+    this.fogTex.magFilter = THREE.LinearFilter;
+    this.fogTex.minFilter = THREE.LinearFilter;
+    const fogPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(WORLD_W, WORLD_H),
+      new THREE.MeshBasicMaterial({ map: this.fogTex, transparent: true, depthWrite: false }),
+    );
+    fogPlane.rotation.x = -Math.PI / 2;
+    fogPlane.position.y = 0.12;
+    fogPlane.renderOrder = 2;
+    this.scene.add(fogPlane);
+
     // Юниты
     const unitMat = new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.25 });
+    const droneGeo = new THREE.OctahedronGeometry(0.65, 0);
+    droneGeo.scale(1, 0.55, 1.5);
     const geos: Record<UnitKind, THREE.BufferGeometry> = {
       rifleman: new THREE.CapsuleGeometry(0.32, 0.85, 3, 8),
       apc: new THREE.BoxGeometry(2.0, 0.95, 3.0),
       harvester: new THREE.BoxGeometry(2.5, 1.25, 3.4),
+      drone: droneGeo,
+      arty: new THREE.BoxGeometry(1.7, 0.9, 3.6),
     };
     this.unitMeshes = {
       rifleman: new THREE.InstancedMesh(geos.rifleman, unitMat, MAX_UNITS),
       apc: new THREE.InstancedMesh(geos.apc, unitMat, MAX_UNITS),
       harvester: new THREE.InstancedMesh(geos.harvester, unitMat, MAX_UNITS),
+      drone: new THREE.InstancedMesh(geos.drone, unitMat, MAX_UNITS),
+      arty: new THREE.InstancedMesh(geos.arty, unitMat, MAX_UNITS),
     };
     for (const k of Object.keys(this.unitMeshes) as UnitKind[]) {
       const m = this.unitMeshes[k];
@@ -310,6 +348,7 @@ export class Renderer {
     const aliveNow = new Set<number>();
     for (const u of world.units) {
       if (!u.alive) continue;
+      if (u.team !== 0 && world.fogAt(u.x, u.z) < 2) continue; // враг в тумане не виден
       aliveNow.add(u.id);
       let rec = this.unitRendered.get(u.id);
       if (!rec) {
@@ -325,6 +364,7 @@ export class Renderer {
       rec.mesh.setMatrixAt(rec.slot, d.matrix);
       const teamCol = new THREE.Color(TEAM_COLORS[u.team]);
       if (u.kind === 'harvester') teamCol.lerp(new THREE.Color(0xffd979), 0.45);
+      if (u.kind === 'drone') teamCol.lerp(new THREE.Color(0xffffff), 0.35);
       rec.mesh.setColorAt(rec.slot, teamCol);
       rec.mesh.instanceMatrix.needsUpdate = true;
       if (rec.mesh.instanceColor) rec.mesh.instanceColor.needsUpdate = true;
@@ -356,6 +396,7 @@ export class Renderer {
     let bi = 0;
     for (const u of world.units) {
       if (!u.alive) continue;
+      if (u.team !== 0 && world.fogAt(u.x, u.z) < 2) continue;
       if (u.hp >= u.maxHp && !u.selected) continue;
       const frac = Math.max(0, u.hp / u.maxHp);
       d.position.set(u.x, UNIT_Y[u.kind] + 1.5, u.z);
@@ -376,6 +417,7 @@ export class Renderer {
     let pi = 0;
     for (const p of world.projectiles) {
       if (!p.alive) continue;
+      if (p.team !== 0 && world.fogAt(p.x, p.z) < 2) continue;
       d.position.set(p.x, p.y, p.z);
       d.rotation.set(0, 0, 0);
       d.scale.set(1, 1, 1);
@@ -393,6 +435,7 @@ export class Renderer {
     // Узлы
     for (let i = 0; i < world.nodes.length; i++) {
       const n = world.nodes[i];
+      if (world.fogAt(n.x, n.z) < 1) continue;
       const frac = Math.max(0.06, n.amount / n.maxAmount);
       d.position.set(n.x, 1.1 * frac + 0.2, n.z);
       d.rotation.set(0, world.time * 0.6 + i, 0);
@@ -416,6 +459,10 @@ export class Renderer {
         this.scene.add(g);
       }
       const def = BUILDING_DEFS[b.kind];
+      if (b.team !== 0 && world.fogAt(b.x, b.z) < 1) {
+        g.visible = false;
+        continue;
+      }
       if (b.underConstruction) {
         const prog = 1 - Math.max(0, b.buildTimer) / def.buildTime;
         g.scale.set(1, 0.2 + 0.8 * prog, 1);
@@ -434,6 +481,8 @@ export class Renderer {
       }
     }
 
+    this.updateFogTexture(world);
+    this.updateStrikes(dt);
     this.particles.update(dt);
   }
 
@@ -488,7 +537,112 @@ export class Renderer {
       mast.position.set(0, 4.2, 0);
       g.add(mast);
     }
+    if (kind === 'uplink') {
+      const mast = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.16, 0.3, 6.4, 8),
+        new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.6, metalness: 0.5 }),
+      );
+      mast.position.set(0, 5.4, 0);
+      g.add(mast);
+      const dish = new THREE.Mesh(
+        new THREE.SphereGeometry(1.8, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2.6),
+        new THREE.MeshStandardMaterial({ color: base.clone().multiplyScalar(1.25), roughness: 0.4, metalness: 0.5, side: THREE.DoubleSide }),
+      );
+      dish.position.set(0, 8.2, 0);
+      dish.rotation.x = Math.PI; // чаша смотрит в небо — орбита слушает
+      g.add(dish);
+      const glow = new THREE.Mesh(
+        new THREE.TorusGeometry(1.1, 0.08, 8, 20),
+        new THREE.MeshBasicMaterial({ color: 0xffd979 }),
+      );
+      glow.position.set(0, 6.9, 0);
+      glow.rotation.x = Math.PI / 2;
+      g.add(glow);
+    }
     return g;
+  }
+
+  // ── Туман войны и «Солнечный удар» ───────────────────────────────────
+  private updateFogTexture(world: World): void {
+    if (world.fogVersion === this.lastFogVersion) return;
+    this.lastFogVersion = world.fogVersion;
+    const d = this.fogImg.data;
+    for (let i = 0; i < world.fog.length; i++) {
+      const o = i * 4;
+      const st = world.fog[i];
+      if (st === 2) {
+        d[o] = 6; d[o + 1] = 8; d[o + 2] = 12; d[o + 3] = 0;
+      } else if (st === 1) {
+        d[o] = 6; d[o + 1] = 8; d[o + 2] = 14; d[o + 3] = 135;
+      } else {
+        d[o] = 3; d[o + 1] = 3; d[o + 2] = 5; d[o + 3] = 247;
+      }
+    }
+    this.fogCtx.putImageData(this.fogImg, 0, 0);
+    this.fogTex.needsUpdate = true;
+  }
+
+  strikeWarn(x: number, z: number): void {
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xffc766, transparent: true, opacity: 0.5,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    });
+    const beam = new THREE.Mesh(this.beamGeo, beamMat);
+    beam.position.set(x, 40, z);
+    beam.scale.set(2.4, 1, 2.4);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xff5a3c, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false,
+    });
+    const ring = new THREE.Mesh(this.ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(x, 0.18, z);
+    ring.scale.setScalar(SUPER.radius);
+    this.scene.add(beam);
+    this.scene.add(ring);
+    this.strikes.push({ beam, ring, phase: 'warn', t: SUPER.delay });
+  }
+
+  strikeImpact(x: number, z: number): void {
+    this.explosion(x, 2, z, true);
+    const s = this.strikes.find(
+      (s0) => Math.abs(s0.beam.position.x - x) < 0.01 && Math.abs(s0.beam.position.z - z) < 0.01 && s0.phase === 'warn',
+    );
+    if (s) {
+      s.phase = 'impact';
+      s.t = 0.55;
+    }
+  }
+
+  private updateStrikes(dt: number): void {
+    this.strikeClock += dt;
+    for (let i = this.strikes.length - 1; i >= 0; i--) {
+      const s = this.strikes[i];
+      s.t -= dt;
+      const beamMat = s.beam.material as THREE.MeshBasicMaterial;
+      const ringMat = s.ring.material as THREE.MeshBasicMaterial;
+      if (s.phase === 'warn') {
+        const pulse = 0.5 + 0.5 * Math.sin(this.strikeClock * 14);
+        beamMat.opacity = 0.32 + 0.25 * pulse;
+        const bs = 2.2 + 0.5 * pulse;
+        s.beam.scale.set(bs, 1, bs);
+        s.ring.scale.setScalar(SUPER.radius * (1 + 0.06 * Math.sin(this.strikeClock * 10)));
+        ringMat.opacity = 0.65 + 0.35 * pulse;
+      } else {
+        const k = Math.max(0, s.t / 0.55);
+        const bs = 3 + (SUPER.radius - 3) * (1 - k);
+        s.beam.scale.set(bs, 1, bs);
+        beamMat.opacity = 0.85 * k;
+        s.ring.scale.setScalar(SUPER.radius * (1.6 - 0.6 * k));
+        ringMat.opacity = 0.9 * k;
+      }
+      if (s.t <= 0) {
+        this.scene.remove(s.beam);
+        this.scene.remove(s.ring);
+        beamMat.dispose();
+        ringMat.dispose();
+        this.strikes.splice(i, 1);
+      }
+    }
   }
 
   // ── Экранные координаты ─────────────────────────────────────────────

@@ -6,6 +6,8 @@ import { HUD } from '../ui/HUD';
 import { Audio } from '../audio/Audio';
 import { AIController } from '../ai/AIController';
 import { Minimap } from './Minimap';
+import { MISSIONS } from '../story/missions';
+import type { MissionDef } from '../story/missions';
 import { SIM_DT, TEAM_PLAYER, TEAM_ENEMY, BUILDING_DEFS, BUILD_ORDER } from '../config';
 import type { Building, BuildingKind, Unit, UnitKind } from '../types';
 
@@ -20,6 +22,9 @@ export class Game {
   minimap!: Minimap;
   buildMode: BuildingKind | null = null;
   attackMode = false;
+  superMode = false;
+  started = false; // брифинг показан — симуляция ждёт кнопку «В бой»
+  mission: MissionDef = MISSIONS[0];
 
   private accum = 0;
   private over = false;
@@ -59,14 +64,18 @@ export class Game {
         this.audio.explosion();
       },
       onDeliver: () => this.audio.deliver(),
+      onStrikeWarn: (x, z) => this.renderer.strikeWarn(x, z),
+      onStrike: (x, z) => {
+        this.renderer.strikeImpact(x, z);
+        this.audio.explosion();
+      },
     };
 
     this.input = new Input(canvas, this);
     this.ai = new AIController(this.world, TEAM_ENEMY);
 
-    this.hud.setObjective('Уничтожь штаб противника · защити свой');
-    this.hud.log('Брифинг: форпост «Дыхание Песков». Противник вышел на месторождение.', 'radio');
-    this.hud.log('Совет: сборщики уже работают. Строй казармы и держи оборону.', 'info');
+    this.hud.setObjective(this.mission.objective);
+    this.hud.showBriefing(this.mission, () => this.startMission());
   }
 
   // ── Кадр ─────────────────────────────────────────────────────────────
@@ -80,17 +89,19 @@ export class Game {
     this.camera.update(dt, this.input.keys);
     this.edgePan(dt);
 
-    this.accum += dt;
-    let steps = 0;
-    while (this.accum >= SIM_DT && steps < 6) {
-      this.world.update(SIM_DT);
-      this.ai.update(SIM_DT);
-      this.accum -= SIM_DT;
-      steps++;
-    }
-    if (steps >= 6) this.accum = 0;
+    if (this.started) {
+      this.accum += dt;
+      let steps = 0;
+      while (this.accum >= SIM_DT && steps < 6) {
+        this.world.update(SIM_DT);
+        this.ai.update(SIM_DT);
+        this.accum -= SIM_DT;
+        steps++;
+      }
+      if (steps >= 6) this.accum = 0;
 
-    this.checkEnd();
+      this.checkEnd();
+    }
     this.renderer.sync(this.world, dt);
     this.renderer.render();
     this.hud.update(this.world, dt);
@@ -250,6 +261,34 @@ export class Game {
     else this.audio.error();
   }
 
+  startMission(): void {
+    this.started = true;
+    this.mission.introRadio.forEach((line, i) => {
+      window.setTimeout(() => this.hud.log(line, 'radio'), 600 + i * 2600);
+    });
+  }
+
+  armSuper(): void {
+    if (!this.world.superReady(TEAM_PLAYER)) {
+      this.audio.error();
+      return;
+    }
+    this.superMode = true;
+    this.attackMode = false;
+    this.buildMode = null;
+    this.hud.log('«Солнечный удар»: клик по земле — цель. Esc — отмена.', 'info');
+    this.audio.attack();
+  }
+
+  castSuper(x: number, z: number): void {
+    this.superMode = false;
+    if (this.world.solarStrike(TEAM_PLAYER, x, z)) {
+      this.hud.log('Орбита: цель захвачена. Удар через полторы секунды.', 'warn');
+    } else {
+      this.audio.error();
+    }
+  }
+
   toggleMute(): void {
     this.audio.ensure();
     this.audio.setMuted(!this.audio.isMuted);
@@ -305,9 +344,7 @@ export class Game {
     this.over = true;
     this.hud.showOverlay(
       win,
-      win
-        ? 'Штаб противника уничтожен. Месторождение «Светоча» — под нашим контролем. Песок, кажется, выдохнул.'
-        : 'Штаб потерян. Фронт рухнул. Пустыня забирает своё.',
+      win ? this.mission.winText : this.mission.loseText,
     );
   }
 }

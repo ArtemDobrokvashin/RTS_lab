@@ -2,8 +2,8 @@
 
 export type Team = 0 | 1;
 
-export type UnitKind = 'rifleman' | 'apc' | 'harvester';
-export type BuildingKind = 'hq' | 'refinery' | 'barracks' | 'factory' | 'power' | 'turret';
+export type UnitKind = 'rifleman' | 'apc' | 'harvester' | 'drone' | 'arty';
+export type BuildingKind = 'hq' | 'refinery' | 'barracks' | 'factory' | 'power' | 'turret' | 'uplink';
 
 export type UnitState =
   | 'idle'

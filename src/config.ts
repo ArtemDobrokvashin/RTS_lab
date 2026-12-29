@@ -54,6 +54,18 @@ export const UNIT_DEFS: Record<UnitKind, UnitDef> = {
     projectileSpeed: 0, sight: 14, vehicle: true, canHarvest: true,
     desc: 'Добывает Светоч и доставляет на комбинат.',
   },
+  drone: {
+    kind: 'drone', name: 'Дрон «Оса»', cost: 250, buildTime: 3,
+    hp: 45, speed: 9.5, radius: 0.5, range: 10, damage: 13, fireRate: 2.2,
+    projectileSpeed: 65, sight: 13, vehicle: true, canHarvest: false,
+    desc: 'Быстрый лёгкий дрон. Разведка, рейды и добивание раненых.',
+  },
+  arty: {
+    kind: 'arty', name: 'Артиллерия «Гром»', cost: 800, buildTime: 14,
+    hp: 170, speed: 3.0, radius: 1.05, range: 55, damage: 135, fireRate: 0.22,
+    projectileSpeed: 42, sight: 62, vehicle: true, canHarvest: false,
+    desc: 'Дальнобойная гаубица. Бьёт из-за горизонта — нужен наводчик.',
+  },
 };
 
 // ── Здания ────────────────────────────────────────────────────────────
@@ -71,6 +83,7 @@ export interface BuildingDef {
   fireRate?: number;
   projectileSpeed?: number;
   trains?: UnitKind[];
+  sight?: number; // радиус обзора (туман войны)
   dropoff?: boolean;
   desc: string;
 }
@@ -78,7 +91,7 @@ export interface BuildingDef {
 export const BUILDING_DEFS: Record<BuildingKind, BuildingDef> = {
   hq: {
     kind: 'hq', name: 'Штаб', cost: 0, buildTime: 0, hp: 1600, w: 5, h: 5,
-    power: 60, dropoff: true,
+    power: 60, dropoff: true, sight: 22,
     desc: 'Сердце базы. Потеря Штаба — поражение.',
   },
   refinery: {
@@ -88,12 +101,12 @@ export const BUILDING_DEFS: Record<BuildingKind, BuildingDef> = {
   },
   barracks: {
     kind: 'barracks', name: 'Казармы', cost: 500, buildTime: 8,
-    hp: 600, w: 3, h: 3, power: -30, trains: ['rifleman'],
+    hp: 600, w: 3, h: 3, power: -30, trains: ['rifleman', 'drone'],
     desc: 'Готовит стрелков.',
   },
   factory: {
     kind: 'factory', name: 'Мастерская', cost: 1100, buildTime: 14,
-    hp: 850, w: 4, h: 4, power: -50, trains: ['apc', 'harvester'],
+    hp: 850, w: 4, h: 4, power: -50, trains: ['apc', 'harvester', 'arty'],
     desc: 'Производит бронетехнику и сборщиков.',
   },
   power: {
@@ -104,12 +117,17 @@ export const BUILDING_DEFS: Record<BuildingKind, BuildingDef> = {
   turret: {
     kind: 'turret', name: 'Турель «Глаз»', cost: 550, buildTime: 7,
     hp: 500, w: 2, h: 2, power: -15,
-    range: 20, damage: 22, fireRate: 0.8, projectileSpeed: 70,
+    range: 20, damage: 22, fireRate: 0.8, projectileSpeed: 70, sight: 26,
     desc: 'Оборонительная турель с дальним огнём.',
+  },
+  uplink: {
+    kind: 'uplink', name: 'Ретранслятор', cost: 2000, buildTime: 18,
+    hp: 550, w: 3, h: 3, power: -40, sight: 18,
+    desc: 'Связь с орбитой. Открывает «Солнечный удар» — кинетический удар с неба по площади.',
   },
 };
 
-export const BUILD_ORDER: BuildingKind[] = ['refinery', 'barracks', 'factory', 'power', 'turret'];
+export const BUILD_ORDER: BuildingKind[] = ['refinery', 'barracks', 'factory', 'power', 'turret', 'uplink'];
 
 // ── Экономика ─────────────────────────────────────────────────────────
 export const ECON = {
@@ -121,3 +139,13 @@ export const ECON = {
 };
 
 export const TEAM_COLORS: [number, number] = [0x35d0c0, 0xe0563a];
+
+// ── Супероружие «Солнечный удар» (фракция ГЕЛИОС, орбита) ──────────────
+export const SUPER = {
+  chargeTime: 120, // секунды от закладки ретранслятора до готовности
+  cooldown: 240, // перезарядка после выстрела
+  delay: 1.6, // сирены, маркер цели — и удар (можно увести войска)
+  radius: 15, // радиус поражения, world units
+  damageUnits: 600,
+  damageBuildings: 380,
+};
