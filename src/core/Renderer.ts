@@ -522,8 +522,17 @@ export class Renderer {
         g = g.applyMatrix4(mtx);
         buckets[pt.m].push(g);
       }
-      const teamGeo = mergeGeometries(buckets[0])!;
-      const darkGeo = mergeGeometries(buckets[1])!;
+      // Пустой бакет (модель только из одного материала, например ноги) — плейсхолдер,
+      // иначе mergeGeometries([]) падает на geometries[0].index
+      const emptyBucket = (): THREE.BufferGeometry => {
+        const eg = new THREE.BufferGeometry();
+        eg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+        eg.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(0), 3));
+        eg.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(0), 2));
+        return eg;
+      };
+      const teamGeo = buckets[0].length ? mergeGeometries(buckets[0])! : emptyBucket();
+      const darkGeo = buckets[1].length ? mergeGeometries(buckets[1])! : emptyBucket();
       return mergeGeometries([teamGeo, darkGeo], true)!;
     };
     const wheels = (xOff: number, zs: number[], r: number, y: number): Part[] => {
