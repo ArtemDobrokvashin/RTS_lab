@@ -188,6 +188,17 @@
 
       <div id="loading"><div>Дыхание Песков</div><div class="bar"><i></i></div></div>
     </div>
+    <script>
+      // Сторожевой таймер: если main.ts не загрузился (битый dev-сервер/esbuild), показываем подсказку вместо вечного спиннера
+      window.__loadWatchdog = setTimeout(function () {
+        if (!window.__gameBooted) {
+          var el = document.getElementById('loading');
+          if (el) {
+            el.innerHTML = '<div>Дыхание Песков</div><div style="color:#ff9a7a;font-size:13px;max-width:540px;line-height:1.6;padding:0 16px">Модули игры не загрузились за 15 секунд.<br>Открой консоль (F12 → Console) — там красная ошибка загрузки.<br>Обходной путь: <b>npm run build</b>, затем <b>npm run preview</b> → http://localhost:4173</div>';
+          }
+        }
+      }, 15000);
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
