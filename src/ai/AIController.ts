@@ -24,6 +24,7 @@ export class AIController {
   private cellTimer = 90; // первая Теневая ячейка — к середине ранней игры
   private trenchTimer = 35;
   private uplinkTimer = 100; // ГЕЛИОС строит ретранслятор и бьёт с орбиты
+  private portTimer = 5; // спецтехника фабрики — приоритетный цикл
 
   constructor(private world: World, private team: Team) {}
 
@@ -63,8 +64,29 @@ export class AIController {
     const factories = myBuildings.filter((b) => b.kind === 'factory' && isActive(b));
     if (harvesters.length < 3 && factories.length > 0) {
       const f = factories[0];
-      if (this.world.credits[this.team] >= UNIT_DEFS.harvester.cost) {
+      // Не больше одного сборщика в очереди: очередь до упора забивала фабрику
+      if (this.world.credits[this.team] >= UNIT_DEFS.harvester.cost && !f.queue.includes('harvester')) {
         this.world.queueUnit(f, 'harvester');
+      }
+    }
+
+    // Спецтехника фабрики — в приоритете перед рядовым производством:
+    // «Цикады», «Эгиды», «Ястребы» и ПВО не должны голодать в общей очереди
+    this.portTimer -= dt;
+    if (this.portTimer <= 0) {
+      this.portTimer = 3 * DIFFICULTY[this.world.difficulty].reaction;
+      const facF = myBuildings.find((b) => b.kind === 'factory' && isActive(b));
+      if (facF && facF.queue.length < 4 && this.world.credits[this.team] > 1400) { // спецтехника не ждёт, пока рядовые освободят очередь
+        const enemyAir = enemies.some((e) => this.world.isAirKind(e.kind));
+        if (this.world.factions[this.team] === 'helios' && this.world.credits[this.team] > 1900 && Math.random() < 0.3) {
+          this.world.queueUnit(facF, 'gunship');
+        } else if (enemyAir && Math.random() < 0.6) {
+          this.world.queueUnit(facF, 'aa');
+        } else if (this.world.factions[this.team] === 'coalition' && Math.random() < 0.35) {
+          this.world.queueUnit(facF, 'bug');
+        } else if (this.world.factions[this.team] === 'helios' && Math.random() < 0.3) {
+          this.world.queueUnit(facF, 'aegis');
+        }
       }
     }
 
@@ -163,15 +185,6 @@ export class AIController {
         if (brs && brs.queue.length < 1 && Math.random() < 0.4) this.world.queueUnit(brs, 'stalker');
       }
 
-      // Фабрика Коалиции плодит «Цикад», ГЕЛИОС держит «Эгиду» у своих войск
-      const facFactories = myBuildings.filter((b) => b.kind === 'factory' && isActive(b));
-      if (facFactories.length > 0 && facFactories[0].queue.length < 1 && this.world.credits[this.team] > 1400) {
-        if (this.world.factions[this.team] === 'coalition' && Math.random() < 0.35) {
-          this.world.queueUnit(facFactories[0], 'bug');
-        } else if (this.world.factions[this.team] === 'helios' && Math.random() < 0.3) {
-          this.world.queueUnit(facFactories[0], 'aegis');
-        }
-      }
 
       // Минёры Коалиции: кольцо мин вокруг штаба
       const layers = my.filter((u) => u.kind === 'minelayer');

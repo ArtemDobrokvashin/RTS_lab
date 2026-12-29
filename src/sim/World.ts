@@ -13,6 +13,8 @@ import { isActive } from '../types';
 
 let nextId = 1;
 
+const AIR_Y = 6.5; // высота полёта авиации (мировая Y снаряда/цели)
+
 export interface WorldEvents {
   onEvent?: (msg: string, kind: 'info' | 'warn' | 'radio') => void;
   onShoot?: (x: number, z: number) => void;
@@ -358,7 +360,7 @@ export class World {
       let boom = false;
       for (const id of scratch) {
         const o = this.unitMap.get(id);
-        if (!o || !o.alive || o.team === m.team || o.kind === 'drone') continue;
+        if (!o || !o.alive || o.team === m.team || o.kind === 'drone' || UNIT_DEFS[o.kind].air) continue;
         if (dist(o.x, o.z, m.x, m.z) < 2.0 + o.radius) {
           boom = true;
           break;
@@ -430,6 +432,7 @@ export class World {
     this.events.onHit?.(u.x, 1, u.z);
     for (const o of this.units) {
       if (!o.alive || o.team === u.team) continue;
+      if (UNIT_DEFS[o.kind].air) continue; // взрыв «Цикады» — наземный
       if (dist(o.x, o.z, u.x, u.z) < 3.4 + o.radius) this.damageUnit(o.id, 60);
     }
   }
@@ -608,6 +611,11 @@ export class World {
 
   // ── Движение ────────────────────────────────────────────────────────
   private followFlow(u: Unit, dt: number): boolean {
+    // Воздух: летим по прямой к цели — скалы, здания и мины внизу не помеха
+    if (UNIT_DEFS[u.kind].air) {
+      this.moveToward(u, u.tx, u.tz, dt);
+      return dist(u.x, u.z, u.tx, u.tz) < 1.5;
+    }
     // Пересчёт поля, если цель уехала далеко от той, для которой оно считалось
     // (иначе устаревшее поле уводит юнита к старой цели — напр., сборщик на обратном пути).
     if (!u.flow || Math.abs(u.flowTx - u.tx) > 6 || Math.abs(u.flowTz - u.tz) > 6) {
@@ -681,6 +689,8 @@ export class World {
       const o = this.unitMap.get(id);
       if (!o || !o.alive || o.team === u.team) continue;
       if (o.stealth && !o.detected) continue;
+      // Наземные не видят небо; ПВО и авиация видят всех
+      if (UNIT_DEFS[o.kind].air && !this.canHitAir(u)) continue;
       const d2 = dist2(u.x, u.z, o.x, o.z);
       if (d2 < bestD) {
         bestD = d2;
@@ -696,6 +706,7 @@ export class World {
     for (const o of this.units) {
       if (!o.alive || o.team === team) continue;
       if (o.stealth && !o.detected) continue;
+      if (UNIT_DEFS[o.kind].air) continue; // турель наземная — до неба не достаёт
       const d2 = dist2(x, z, o.x, o.z);
       if (d2 < bestD) {
         bestD = d2;
@@ -724,6 +735,10 @@ export class World {
     t: { kind: 'unit' | 'building'; id: number; x: number; z: number },
     dt: number,
   ): void {
+    if (t.kind === 'unit') {
+      const tu0 = this.unitMap.get(t.id);
+      if (tu0 && UNIT_DEFS[tu0.kind].air && !this.canHitAir(u)) return; // нечем стрелять по небу
+    }
     if (u.kind === 'hacker' && t.kind === 'building') {
       const b = this.buildingMap.get(t.id);
       if (!b || !b.alive) return;
@@ -742,9 +757,11 @@ export class World {
       if (u.cooldown <= 0 && u.damage > 0) {
         const stormSlow = this.stormTimer > 0 && u.team !== this.stormTeam ? 1.8 : 1;
         u.cooldown = (1 / u.fireRate) * stormSlow;
-        const dmg = u.damage * this.damageMulFor(u);
-        if (t.kind === 'unit') this.fireProjectile(u.team, u.x, 1.2, u.z, t.id, -1, u.projectileSpeed, dmg, u.kind, u.id);
-        else this.fireProjectile(u.team, u.x, 1.2, u.z, -1, t.id, u.projectileSpeed, dmg, u.kind, u.id);
+        const sy = UNIT_DEFS[u.kind].air ? AIR_Y : 1.2;
+        const tgt = t.kind === 'unit' ? this.unitMap.get(t.id) : undefined;
+        const dmg = this.shotDamage(u, !!tgt && !!UNIT_DEFS[tgt.kind].air);
+        if (t.kind === 'unit') this.fireProjectile(u.team, u.x, sy, u.z, t.id, -1, u.projectileSpeed, dmg, u.kind, u.id);
+        else this.fireProjectile(u.team, u.x, sy, u.z, -1, t.id, u.projectileSpeed, dmg, u.kind, u.id);
         this.events.onShoot?.(u.x, u.z);
       }
     } else {
@@ -775,7 +792,7 @@ export class World {
       if (p.targetUnitId >= 0) {
         const u = this.unitMap.get(p.targetUnitId);
         if (u && u.alive) {
-          tx = u.x; ty = 1.0; tz = u.z; ok = true;
+          tx = u.x; ty = UNIT_DEFS[u.kind].air ? AIR_Y : 1.0; tz = u.z; ok = true;
         }
       } else {
         const b = this.buildingMap.get(p.targetBuildingId);
@@ -810,6 +827,22 @@ export class World {
 
   damageMulFor(u: Unit): number {
     return RANK_DMG_MUL[u.rank] ?? 1;
+  }
+
+  isAirKind(kind: UnitKind): boolean {
+    return !!UNIT_DEFS[kind].air;
+  }
+
+  canHitAir(u: Unit): boolean {
+    const d = UNIT_DEFS[u.kind];
+    return !!d.antiAir || !!d.air;
+  }
+
+  /** Урон выстрела: ранг + специализация (ПВО по наземным целям — четверть урона). */
+  shotDamage(u: Unit, targetAir: boolean): number {
+    let dmg = u.damage * this.damageMulFor(u);
+    if (UNIT_DEFS[u.kind].antiAir && !targetAir) dmg *= 0.25;
+    return dmg;
   }
 
   /** Засчитать убийство стрелявшему: повышение ранга даёт +HP и +урон. */

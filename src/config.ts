@@ -34,6 +34,8 @@ export interface UnitDef {
   canHarvest: boolean;
   stealth?: boolean; // невидимость, пока враг не подойдёт вплотную
   antiBuilding?: number; // множитель урона по зданиям (подрывник)
+  air?: boolean; // летает: игнорирует наземные препятствия и мины
+  antiAir?: boolean; // может бить по воздушным целям (полный урон — только по ним)
   desc: string;
 }
 
@@ -116,6 +118,18 @@ export const UNIT_DEFS: Record<UnitKind, UnitDef> = {
     projectileSpeed: 0, sight: 16, vehicle: true, canHarvest: false,
     desc: 'Генератор поля: союзники рядом получают на 30% меньше урона. Только ГЕЛИОС.',
   },
+  gunship: {
+    kind: 'gunship', name: 'Штурмовик «Ястреб»', cost: 900, buildTime: 16,
+    hp: 280, speed: 13, radius: 1.35, range: 17, damage: 24, fireRate: 1.3,
+    projectileSpeed: 85, sight: 19, vehicle: true, canHarvest: false, air: true,
+    desc: 'Летит поверх скал, мин и окопов. Неуязвим для наземного огня — собьют только ПВО и «Ястребы». Только ГЕЛИОС.',
+  },
+  aa: {
+    kind: 'aa', name: 'Зенитка «Скорпион»', cost: 450, buildTime: 9,
+    hp: 150, speed: 8.5, radius: 1.05, range: 21, damage: 13, fireRate: 2.6,
+    projectileSpeed: 130, sight: 17, vehicle: true, canHarvest: false, antiAir: true,
+    desc: 'Спасает небо: полный урон по авиации, по земле — вчетверо слабее. Доступна всем фракциям.',
+  },
 };
 
 // ── Здания ────────────────────────────────────────────────────────────
@@ -156,7 +170,7 @@ export const BUILDING_DEFS: Record<BuildingKind, BuildingDef> = {
   },
   factory: {
     kind: 'factory', name: 'Мастерская', cost: 1100, buildTime: 14,
-    hp: 850, w: 4, h: 4, power: -50, trains: ['apc', 'harvester', 'arty', 'minelayer', 'bug', 'mortar', 'aegis'],
+    hp: 850, w: 4, h: 4, power: -50, trains: ['apc', 'harvester', 'arty', 'minelayer', 'bug', 'mortar', 'aegis', 'gunship', 'aa'],
     desc: 'Производит бронетехнику и сборщиков.',
   },
   power: {
@@ -267,6 +281,7 @@ export const FACTION_UNITS: Partial<Record<UnitKind, FactionId>> = {
   bug: 'coalition',
   mortar: 'coalition',
   aegis: 'helios',
+  gunship: 'helios',
 };
 
 export const FACTION_BUILDINGS: Partial<Record<BuildingKind, FactionId>> = {

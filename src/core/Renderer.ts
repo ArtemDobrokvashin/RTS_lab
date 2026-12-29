@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   WORLD_W, WORLD_H, CELL, MAX_UNITS, MAX_PROJECTILES,
   TEAM_COLORS, BUILDING_DEFS, ECON, GRID_W, GRID_H, SUPER,
@@ -8,7 +9,7 @@ import type { Unit, Building, UnitKind, BuildingKind, Team } from '../types';
 import { isActive } from '../types';
 import { rand } from '../util';
 
-const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65, drone: 1.7, arty: 0.55, minelayer: 0.5, stalker: 0.85, saboteur: 0.85, hacker: 0.9, marker: 0.7, bug: 1.5, mortar: 0.55, aegis: 0.6 };
+const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65, drone: 1.7, arty: 0.55, minelayer: 0.5, stalker: 0.85, saboteur: 0.85, hacker: 0.9, marker: 0.7, bug: 1.5, mortar: 0.55, aegis: 0.6, gunship: 6.5, aa: 0.55 };
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
 function makeGroundTexture(): THREE.CanvasTexture {
@@ -222,6 +223,28 @@ export class Renderer {
     droneGeo.scale(1, 0.55, 1.5);
     const bugGeo = new THREE.OctahedronGeometry(0.42, 0);
     bugGeo.scale(1, 0.6, 1.35);
+    // «Ястреб»: корпус + ротор + хвост + боковые подвески
+    const gunBody = new THREE.BoxGeometry(1.1, 0.8, 3.2);
+    const gunRotor = new THREE.CylinderGeometry(1.8, 1.8, 0.08, 10);
+    gunRotor.translate(0, 0.8, 0.2);
+    const gunTail = new THREE.BoxGeometry(0.5, 0.45, 1.5);
+    gunTail.translate(0, 0.2, -2.2);
+    const gunPodL = new THREE.BoxGeometry(0.35, 0.35, 1.7);
+    gunPodL.translate(-0.9, -0.3, 0.3);
+    const gunPodR = new THREE.BoxGeometry(0.35, 0.35, 1.7);
+    gunPodR.translate(0.9, -0.3, 0.3);
+    const gunshipGeo = mergeGeometries([gunBody, gunRotor, gunTail, gunPodL, gunPodR])!;
+    // «Скорпион»: корпус + башня + спаренные стволы
+    const aaHull = new THREE.BoxGeometry(1.9, 0.8, 2.9);
+    const aaTurret = new THREE.BoxGeometry(1.1, 0.5, 1.2);
+    aaTurret.translate(0, 0.6, -0.3);
+    const aaBarrelL = new THREE.CylinderGeometry(0.07, 0.07, 1.7, 6);
+    aaBarrelL.rotateX(Math.PI / 2);
+    aaBarrelL.translate(-0.28, 0.65, 1.0);
+    const aaBarrelR = new THREE.CylinderGeometry(0.07, 0.07, 1.7, 6);
+    aaBarrelR.rotateX(Math.PI / 2);
+    aaBarrelR.translate(0.28, 0.65, 1.0);
+    const aaGeo = mergeGeometries([aaHull, aaTurret, aaBarrelL, aaBarrelR])!;
     const geos: Record<UnitKind, THREE.BufferGeometry> = {
       rifleman: new THREE.CapsuleGeometry(0.32, 0.85, 3, 8),
       apc: new THREE.BoxGeometry(2.0, 0.95, 3.0),
@@ -236,6 +259,8 @@ export class Renderer {
       bug: bugGeo,
       mortar: new THREE.BoxGeometry(1.5, 0.8, 2.6),
       aegis: new THREE.SphereGeometry(1.15, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2),
+      gunship: gunshipGeo,
+      aa: aaGeo,
     };
     this.unitMeshes = {
       rifleman: new THREE.InstancedMesh(geos.rifleman, unitMat, MAX_UNITS),
@@ -251,6 +276,8 @@ export class Renderer {
       bug: new THREE.InstancedMesh(geos.bug, unitMat, MAX_UNITS),
       mortar: new THREE.InstancedMesh(geos.mortar, unitMat, MAX_UNITS),
       aegis: new THREE.InstancedMesh(geos.aegis, unitMat, MAX_UNITS),
+      gunship: new THREE.InstancedMesh(geos.gunship, unitMat, MAX_UNITS),
+      aa: new THREE.InstancedMesh(geos.aa, unitMat, MAX_UNITS),
     };
     for (const k of Object.keys(this.unitMeshes) as UnitKind[]) {
       const m = this.unitMeshes[k];
@@ -456,7 +483,7 @@ export class Renderer {
     for (const u of world.units) {
       if (!u.alive) continue;
       if (u.team !== 0 && world.fogAt(u.x, u.z) < 2) continue;
-      const fly = u.kind === 'drone' || u.kind === 'bug';
+      const fly = u.kind === 'drone' || u.kind === 'bug' || u.kind === 'gunship';
       const ss = (u.radius * 1.5 + 0.35) * (fly ? 0.8 : 1);
       d.position.set(u.x, 0.04, u.z);
       d.rotation.set(0, 0, 0);
