@@ -20,9 +20,9 @@ function makeGroundTexture(): THREE.CanvasTexture {
   const ctx = cv.getContext('2d')!;
   // Песок: тёплый градиент + крупные биомные пятна (соль, красная меса, базальт)
   const grad = ctx.createLinearGradient(0, 0, size, size);
-  grad.addColorStop(0, '#bd9862');
-  grad.addColorStop(0.5, '#c8a76e');
-  grad.addColorStop(1, '#b28a58');
+  grad.addColorStop(0, '#b3915d');
+  grad.addColorStop(0.5, '#c2a06a');
+  grad.addColorStop(1, '#a98852');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
   let seed = 987654321;
@@ -30,7 +30,7 @@ function makeGroundTexture(): THREE.CanvasTexture {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
     return seed / 0x7fffffff;
   };
-  const patchCols = ['rgba(232,220,190,0.20)', 'rgba(178,116,74,0.18)', 'rgba(138,110,80,0.16)', 'rgba(214,182,124,0.18)'];
+  const patchCols = ['rgba(232,220,190,0.10)', 'rgba(178,116,74,0.09)', 'rgba(138,110,80,0.08)', 'rgba(214,182,124,0.09)'];
   for (let i = 0; i < 42; i++) {
     const x = srand() * size;
     const y = srand() * size;
@@ -49,7 +49,7 @@ function makeGroundTexture(): THREE.CanvasTexture {
     const y = srand() * size;
     const len = 20 + srand() * 70;
     const a = srand() * Math.PI;
-    ctx.strokeStyle = srand() > 0.5 ? 'rgba(90,64,34,0.10)' : 'rgba(245,225,180,0.10)';
+    ctx.strokeStyle = srand() > 0.5 ? 'rgba(90,64,34,0.07)' : 'rgba(245,225,180,0.07)';
     ctx.lineWidth = 1.5 + srand() * 2;
     ctx.beginPath();
     ctx.moveTo(x, y);
@@ -61,13 +61,13 @@ function makeGroundTexture(): THREE.CanvasTexture {
     const x = srand() * size;
     const y = srand() * size;
     const r = 1 + srand() * 3.2;
-    ctx.fillStyle = srand() > 0.45 ? 'rgba(84,62,38,0.25)' : 'rgba(240,222,182,0.22)';
+    ctx.fillStyle = srand() > 0.45 ? 'rgba(84,62,38,0.16)' : 'rgba(240,222,182,0.14)';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
   // Трещины сухой почвы
-  ctx.strokeStyle = 'rgba(80,58,32,0.16)';
+  ctx.strokeStyle = 'rgba(80,58,32,0.10)';
   ctx.lineWidth = 1.4;
   for (let i = 0; i < 60; i++) {
     let x = srand() * size;
@@ -86,7 +86,7 @@ function makeGroundTexture(): THREE.CanvasTexture {
     const x = srand() * size;
     const y = srand() * size;
     const r = 8 + srand() * 26;
-    ctx.fillStyle = 'rgba(70,50,28,0.20)';
+    ctx.fillStyle = 'rgba(70,50,28,0.13)';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
@@ -222,8 +222,6 @@ export class Renderer {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -255,12 +253,12 @@ export class Renderer {
     this.camera.position.set(0, 90, 90);
     this.camera.lookAt(0, 0, 0);
 
-    const hemi = new THREE.HemisphereLight(0xcfe4ef, 0xcaa26e, 0.8);
+    const hemi = new THREE.HemisphereLight(0xfff3da, 0x8a6f4a, 1.05);
     this.scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xffdfae, 1.9);
+    const sun = new THREE.DirectionalLight(0xffe9c4, 1.5);
     sun.position.set(80, 120, 45);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.left = -170;
     sun.shadow.camera.right = 170;
     sun.shadow.camera.top = 170;
@@ -269,6 +267,8 @@ export class Renderer {
     sun.shadow.camera.far = 340;
     sun.shadow.bias = -0.0006;
     sun.shadow.normalBias = 0.8;
+    sun.shadow.intensity = 0.55;
+    sun.shadow.camera.updateProjectionMatrix();
     this.scene.add(sun);
 
     // Земля
@@ -461,7 +461,7 @@ export class Renderer {
     // Декор пустыни: сухие кусты, камешки, обломки техники (раскладка — в buildStatic)
     this.tuftMesh = new THREE.InstancedMesh(
       new THREE.ConeGeometry(0.55, 0.85, 5),
-      new THREE.MeshStandardMaterial({ color: 0x77743c, roughness: 1 }),
+      new THREE.MeshStandardMaterial({ color: 0x66663a, roughness: 1 }),
       240,
     );
     this.tuftMesh.frustumCulled = false;
@@ -503,7 +503,7 @@ export class Renderer {
     this.scene.add(this.markerMesh);
 
     this.particles = new ParticleSystem(2500);
-    this.smoke = new ParticleSystem(900, THREE.NormalBlending, 2.1, 0.5);
+    this.smoke = new ParticleSystem(900, THREE.NormalBlending, 1.5, 0.32);
     this.scene.add(this.particles.object);
 
     this.resize();
@@ -620,9 +620,9 @@ export class Renderer {
       }
       return out;
     };
-    const tufts = scatter(220);
+    const tufts = scatter(140);
     tufts.forEach((p, i) => {
-      const s = rand(0.7, 1.6);
+      const s = rand(0.5, 1.15);
       d.position.set(p.x, 0.35 * s, p.z);
       d.rotation.set(rand(-0.15, 0.15), rand(0, 6.28), rand(-0.15, 0.15));
       d.scale.set(s, s, s);
@@ -732,7 +732,7 @@ export class Renderer {
       if (
         (u.kind === 'apc' || u.kind === 'harvester' || u.kind === 'arty' || u.kind === 'minelayer' || u.kind === 'aa' || u.kind === 'mortar') &&
         (u.state === 'move' || u.state === 'attackmove' || u.state === 'attack') &&
-        Math.random() < 0.3
+        Math.random() < 0.12
       ) {
         this.smoke.spawn(u.x - Math.sin(u.angle) * 1.7, 0.5, u.z - Math.cos(u.angle) * 1.7, rand(-0.4, 0.4), rand(0.4, 0.9), rand(-0.4, 0.4), rand(0.7, 1.3), 0.78, 0.66, 0.47);
       }
@@ -917,7 +917,7 @@ export class Renderer {
         if (b.hp < b.maxHp * 0.4 && Math.random() < 0.1) {
           // повреждённое здание тлеет углями
           this.particles.spawn(b.x + rand(-2, 2), 2.8, b.z + rand(-2, 2), rand(-0.2, 0.2), rand(0.6, 1.2), rand(-0.2, 0.2), 0.8, 0.4, 0.18, 0.06);
-          if (Math.random() < 0.3) this.smoke.spawn(b.x + rand(-2, 2), 3.4, b.z + rand(-2, 2), rand(-0.3, 0.3), rand(0.9, 1.5), rand(-0.3, 0.3), 2.6, 0.3, 0.26, 0.22);
+          if (Math.random() < 0.15) this.smoke.spawn(b.x + rand(-2, 2), 3.4, b.z + rand(-2, 2), rand(-0.3, 0.3), rand(0.9, 1.5), rand(-0.3, 0.3), 2.6, 0.3, 0.26, 0.22);
         }
       }
     }
@@ -972,9 +972,9 @@ export class Renderer {
     const base = new THREE.Color(TEAM_COLORS[team]);
     // Фракционные палитры: ГЕЛИОС — кость и бирюза, Коалиция — ржавчина и янтарь, Дети бури — бронза и фиолет
     const PAL: Record<FactionId, { wall: number; roof: number; trim: number; glow: number }> = {
-      helios: { wall: 0xd9d2c2, roof: 0x2e6b66, trim: 0xf2ead8, glow: 0x8ff7ff },
-      coalition: { wall: 0xb26a3a, roof: 0x5a3a26, trim: 0x3d2c1e, glow: 0xffb84d },
-      storm: { wall: 0x6f5a49, roof: 0x46334f, trim: 0xe8ddc8, glow: 0xc99aff },
+      helios: { wall: 0xc9bda3, roof: 0x27635c, trim: 0xe6dcc4, glow: 0x8ff7ff },
+      coalition: { wall: 0x9c5c2e, roof: 0x4c3018, trim: 0x33241a, glow: 0xffb84d },
+      storm: { wall: 0x5d4836, roof: 0x3a2a44, trim: 0xdccdb2, glow: 0xc99aff },
     };
     const pal = PAL[faction];
     const wallC = new THREE.Color(pal.wall);
@@ -1142,9 +1142,9 @@ export class Renderer {
       if (st === 2) {
         d[o] = 6; d[o + 1] = 8; d[o + 2] = 12; d[o + 3] = 0;
       } else if (st === 1) {
-        d[o] = 30; d[o + 1] = 23; d[o + 2] = 14; d[o + 3] = 122;
+        d[o] = 6; d[o + 1] = 8; d[o + 2] = 14; d[o + 3] = 135;
       } else {
-        d[o] = 36; d[o + 1] = 27; d[o + 2] = 16; d[o + 3] = 248;
+        d[o] = 3; d[o + 1] = 3; d[o + 2] = 5; d[o + 3] = 247;
       }
     }
     this.fogCtx.putImageData(this.fogImg, 0, 0);
