@@ -114,6 +114,12 @@ export class HUD {
     };
   }
 
+  refreshBriefing(patch: Partial<BriefingOpts>): void {
+    if (!this.briefOpts) return;
+    this.briefOpts = { ...this.briefOpts, ...patch };
+    this.renderBriefing();
+  }
+
   private renderBriefing(): void {
     const o = this.briefOpts;
     if (!o) return;

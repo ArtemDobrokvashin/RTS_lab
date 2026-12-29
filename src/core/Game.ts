@@ -6,7 +6,7 @@ import { HUD } from '../ui/HUD';
 import { Audio } from '../audio/Audio';
 import { AIController } from '../ai/AIController';
 import { Minimap } from './Minimap';
-import { MISSIONS, getMission } from '../story/missions';
+import { MISSIONS, getMission, CAMPAIGN_ORDER, sabotageRemaining } from '../story/missions';
 import { loadProgress, saveProgress, markDone, isMissionUnlocked } from '../story/progress';
 import type { Progress } from '../story/progress';
 import type { MissionDef } from '../story/missions';
@@ -36,6 +36,10 @@ export class Game {
   private shrines: ResourceNode[] = [];
   private relayHalfFired = false;
   private relayPositions: { x: number; z: number }[] = [];
+  private surviveT = 0;
+  private waveCount = 0;
+  private nextWaveAt = 20;
+  private escortId = -1;
 
   private accum = 0;
   private over = false;
@@ -87,11 +91,7 @@ export class Game {
     const prog = loadProgress();
     this.progress = prog;
     if (prog.faction && FACTIONS[prog.faction as FactionId]) this.factionId = prog.faction as FactionId;
-    const order = MISSIONS.map((m) => m.id);
-    const missionList = MISSIONS.map((m, i) => ({
-      ...m,
-      locked: m.locked || !isMissionUnlocked(i, prog.done, order),
-    }));
+    const missionList = this.listForFaction(this.factionId);
     this.hud.showBriefing({
       missions: missionList,
       missionId: this.missionId,
@@ -102,6 +102,10 @@ export class Game {
       },
       onSelectFaction: (id) => {
         this.factionId = id;
+        const list = this.listForFaction(id);
+        const firstFree = list.find((m) => !m.locked) ?? list[0];
+        this.missionId = firstFree.id;
+        this.hud.refreshBriefing({ missions: list, missionId: this.missionId, factionId: id });
       },
       onStart: () => this.begin(),
     });
@@ -314,6 +318,44 @@ export class Game {
     return null;
   }
 
+  private listForFaction(fac: FactionId): MissionDef[] {
+    const order = CAMPAIGN_ORDER[fac];
+    return order.map((id, i) => {
+      const m = getMission(id);
+      return { ...m, locked: m.locked || !isMissionUnlocked(i, this.progress.done, order) };
+    });
+  }
+
+  private spawnWave(): void {
+    const hq = this.world.buildings.find((b) => b.team === TEAM_PLAYER && b.kind === 'hq' && b.alive);
+    if (!hq) return;
+    this.waveCount++;
+    const n = this.waveCount;
+    const rifles = Math.min(3 + n, 9);
+    const apcs = Math.min(Math.floor(n / 2), 3);
+    const total = rifles + apcs;
+    const baseA = Math.random() * Math.PI * 2;
+    const drop = (kind: UnitKind, i: number): void => {
+      const a = baseA + (i / Math.max(1, total)) * Math.PI * 0.9;
+      const r = 60 + (i % 3) * 5;
+      const wx = Math.max(-118, Math.min(118, hq.x + Math.cos(a) * r));
+      const wz = Math.max(-118, Math.min(118, hq.z + Math.sin(a) * r));
+      const cell = this.world.grid.worldToCell(wx, wz);
+      const free = this.world.grid.nearestFree(cell.cx, cell.cz);
+      const pos = this.world.grid.cellToWorld(free.cx, free.cz);
+      const u = this.world.spawnUnit(kind, TEAM_ENEMY, pos.x, pos.z);
+      this.world.issueMove([u], hq.x, hq.z, true);
+    };
+    for (let i = 0; i < rifles; i++) drop('rifleman', i);
+    for (let i = 0; i < apcs; i++) drop('apc', rifles + i);
+    if (this.mission.enemyFaction === 'storm') {
+      drop('stalker', total);
+      drop('stalker', total + 1);
+    }
+    this.hud.log(`Волна ${n}: противник атакует!`, 'warn');
+    this.audio.alarm();
+  }
+
   private begin(): void {
     this.mission = getMission(this.missionId);
     this.world.factions[TEAM_PLAYER] = this.factionId;
@@ -344,6 +386,18 @@ export class Game {
         }
         return best;
       });
+    }
+    if (this.mission.winKind === 'survive') {
+      this.surviveT = 0;
+      this.waveCount = 0;
+      this.nextWaveAt = 20;
+    }
+    if (this.mission.winKind === 'escort' && this.mission.escortFrom) {
+      const [fx, fz] = this.mission.escortFrom;
+      const cellC = this.world.grid.worldToCell(fx, fz);
+      const freeC = this.world.grid.nearestFree(cellC.cx, cellC.cz);
+      const posC = this.world.grid.cellToWorld(freeC.cx, freeC.cz);
+      this.escortId = this.world.spawnUnit('harvester', TEAM_PLAYER, posC.x, posC.z).id;
     }
     this.hud.setObjective(this.mission.objective);
     this.started = true;
@@ -455,7 +509,40 @@ export class Game {
       return;
     }
 
-    // holdNodes («Зов»): держи узлы, пока Дыхание не проснётся
+    if (this.mission.winKind === 'sabotage') {
+      const left = sabotageRemaining(this.world.buildings, this.world.time);
+      this.hud.setObjective(`Инфраструктура врага в строю: осталось ${left} (разрушь или отключи взломом)`);
+      if (left <= 0) this.endGame(true);
+      return;
+    }
+    if (this.mission.winKind === 'survive') {
+      this.surviveT += this.lastDt;
+      const need = this.mission.surviveTime ?? 360;
+      if (this.world.time >= this.nextWaveAt) {
+        this.nextWaveAt = this.world.time + 40;
+        this.spawnWave();
+      }
+      const mm = String(Math.floor(this.surviveT / 60)).padStart(2, '0');
+      const ss = String(Math.floor(this.surviveT % 60)).padStart(2, '0');
+      const nm = String(Math.floor(need / 60)).padStart(2, '0');
+      this.hud.setObjective(`Продержись: ${mm}:${ss} / ${nm}:00`);
+      if (this.surviveT >= need) this.endGame(true);
+      return;
+    }
+    if (this.mission.winKind === 'escort') {
+      const u = this.world.units.find((x) => x.id === this.escortId);
+      if (!u || !u.alive) {
+        this.endGame(false);
+        return;
+      }
+      const to = this.mission.escortTo ?? [0, 0];
+      const d = Math.hypot(u.x - to[0], u.z - to[1]);
+      this.hud.setObjective(`Конвой: ${Math.max(0, Math.round(d - 9))} м до узла`);
+      if (d < 9) this.endGame(true);
+      return;
+    }
+
+    // holdNodes: держи узлы, пока Дыхание не проснётся
     let captured = 0;
     for (const sh of this.shrines) {
       if (sh.amount <= 0.01) continue;
