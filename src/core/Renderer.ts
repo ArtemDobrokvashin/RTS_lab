@@ -8,7 +8,7 @@ import type { Unit, Building, UnitKind, BuildingKind, Team } from '../types';
 import { isActive } from '../types';
 import { rand } from '../util';
 
-const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65, drone: 1.7, arty: 0.55, minelayer: 0.5, stalker: 0.85, saboteur: 0.85, hacker: 0.9, marker: 0.7 };
+const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65, drone: 1.7, arty: 0.55, minelayer: 0.5, stalker: 0.85, saboteur: 0.85, hacker: 0.9, marker: 0.7, bug: 1.5, mortar: 0.55, aegis: 0.6 };
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
 function makeGroundTexture(): THREE.CanvasTexture {
@@ -150,6 +150,9 @@ export class Renderer {
   private mineShown = 0;
   private markerMesh!: THREE.InstancedMesh;
   private markerShown = 0;
+  private shadowMesh!: THREE.InstancedMesh;
+  private shadowShown = 0;
+  private dustTimer = 0;
   private buildingMeshes = new Map<number, THREE.Group>();
   private particles: ParticleSystem;
   private ringCount = 0;
@@ -217,6 +220,8 @@ export class Renderer {
     const unitMat = new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.25 });
     const droneGeo = new THREE.OctahedronGeometry(0.65, 0);
     droneGeo.scale(1, 0.55, 1.5);
+    const bugGeo = new THREE.OctahedronGeometry(0.42, 0);
+    bugGeo.scale(1, 0.6, 1.35);
     const geos: Record<UnitKind, THREE.BufferGeometry> = {
       rifleman: new THREE.CapsuleGeometry(0.32, 0.85, 3, 8),
       apc: new THREE.BoxGeometry(2.0, 0.95, 3.0),
@@ -228,6 +233,9 @@ export class Renderer {
       saboteur: new THREE.CapsuleGeometry(0.34, 0.85, 3, 8),
       hacker: new THREE.CapsuleGeometry(0.26, 0.95, 3, 8),
       marker: new THREE.BoxGeometry(0.95, 1.25, 0.95),
+      bug: bugGeo,
+      mortar: new THREE.BoxGeometry(1.5, 0.8, 2.6),
+      aegis: new THREE.SphereGeometry(1.15, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2),
     };
     this.unitMeshes = {
       rifleman: new THREE.InstancedMesh(geos.rifleman, unitMat, MAX_UNITS),
@@ -240,6 +248,9 @@ export class Renderer {
       saboteur: new THREE.InstancedMesh(geos.saboteur, unitMat, MAX_UNITS),
       hacker: new THREE.InstancedMesh(geos.hacker, unitMat, MAX_UNITS),
       marker: new THREE.InstancedMesh(geos.marker, unitMat, MAX_UNITS),
+      bug: new THREE.InstancedMesh(geos.bug, unitMat, MAX_UNITS),
+      mortar: new THREE.InstancedMesh(geos.mortar, unitMat, MAX_UNITS),
+      aegis: new THREE.InstancedMesh(geos.aegis, unitMat, MAX_UNITS),
     };
     for (const k of Object.keys(this.unitMeshes) as UnitKind[]) {
       const m = this.unitMeshes[k];
@@ -257,6 +268,17 @@ export class Renderer {
     this.ringMesh.rotation.x = -Math.PI / 2;
     this.ringMesh.frustumCulled = false;
     this.scene.add(this.ringMesh);
+
+    // Пятна-тени под юнитами: дёшево и заземляет картинку
+    this.shadowMesh = new THREE.InstancedMesh(
+      new THREE.CircleGeometry(1, 18),
+      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false }),
+      MAX_UNITS,
+    );
+    this.shadowMesh.rotation.x = -Math.PI / 2;
+    this.shadowMesh.renderOrder = 1;
+    this.shadowMesh.frustumCulled = false;
+    this.scene.add(this.shadowMesh);
 
     // Полоски здоровья
     this.barMesh = new THREE.InstancedMesh(
@@ -427,6 +449,23 @@ export class Renderer {
     this.ringCount = ri;
     this.ringMesh.instanceMatrix.needsUpdate = true;
 
+    // Тени-пятна под юнитами (враги в тумане скрыты вместе с юнитами)
+    let si = 0;
+    for (const u of world.units) {
+      if (!u.alive) continue;
+      if (u.team !== 0 && world.fogAt(u.x, u.z) < 2) continue;
+      const fly = u.kind === 'drone' || u.kind === 'bug';
+      const ss = (u.radius * 1.5 + 0.35) * (fly ? 0.8 : 1);
+      d.position.set(u.x, 0.04, u.z);
+      d.rotation.set(0, 0, 0);
+      d.scale.set(ss, ss, ss);
+      d.updateMatrix();
+      this.shadowMesh.setMatrixAt(si++, d.matrix);
+    }
+    for (let i = si; i < this.shadowShown; i++) this.shadowMesh.setMatrixAt(i, ZERO);
+    this.shadowShown = si;
+    this.shadowMesh.instanceMatrix.needsUpdate = true;
+
     // Полоски здоровья
     let bi = 0;
     for (const u of world.units) {
@@ -554,6 +593,10 @@ export class Renderer {
           // отключённое взломом здание искрит и дымит
           this.particles.spawn(b.x + rand(-2, 2), 3.4, b.z + rand(-2, 2), rand(-0.3, 0.3), rand(0.8, 1.6), rand(-0.3, 0.3), 0.7, 1, 0.5, 0.15);
         }
+        if (b.hp < b.maxHp * 0.4 && Math.random() < 0.1) {
+          // повреждённое здание тлеет углями
+          this.particles.spawn(b.x + rand(-2, 2), 2.8, b.z + rand(-2, 2), rand(-0.2, 0.2), rand(0.6, 1.2), rand(-0.2, 0.2), 0.8, 0.4, 0.18, 0.06);
+        }
       }
     }
     for (const [id, g] of this.buildingMeshes) {
@@ -579,6 +622,18 @@ export class Renderer {
     } else {
       sceneFog.near = 150;
       sceneFog.far = 420;
+    }
+
+    // Фоновая пыль пустыни вокруг камеры — карта дышит
+    this.dustTimer -= dt;
+    if (this.dustTimer <= 0) {
+      this.dustTimer = 0.3 + Math.random() * 0.4;
+      const cp2 = this.camera.position;
+      this.particles.spawn(
+        cp2.x + rand(-80, 80), rand(0.4, 3), cp2.z + rand(-80, 80),
+        rand(1.5, 3.5), rand(0.1, 0.5), rand(-0.6, 0.6),
+        rand(1.6, 3), 0.5, 0.44, 0.28,
+      );
     }
 
     this.updateFogTexture(world);

@@ -2,6 +2,8 @@
 // Этап 1: карта миссий в коде; вынос в JSON — позже (MissionSystem).
 // Сюжет ведёт геймплей: у каждой миссии свои условия, а не «уничтожь базу».
 
+import type { FactionId } from '../types';
+
 export interface MissionDef {
   id: string;
   title: string;
@@ -16,6 +18,7 @@ export interface MissionDef {
   holdCount?: number; // сколько узлов удерживать (holdNodes)
   holdTime?: number; // секунд удержания до победы
   locked?: boolean; // миссия ещё в разработке
+  enemyFaction?: FactionId; // фракция противника в этой миссии
 }
 
 export const MISSIONS: MissionDef[] = [
@@ -36,6 +39,7 @@ export const MISSIONS: MissionDef[] = [
       'Штаб противника уничтожен. Месторождение «Светоча» — под нашим контролем. Песок, кажется, выдохнул. Что-то глубоко под ним — тоже.',
     loseText: 'Штаб потерян. Фронт рухнул. Пустыня забирает своё.',
     winKind: 'destroyHq',
+    enemyFaction: 'coalition',
   },
   {
     id: 'm2_zov',
@@ -50,6 +54,7 @@ export const MISSIONS: MissionDef[] = [
     winKind: 'holdNodes',
     holdCount: 2,
     holdTime: 240,
+    enemyFaction: 'storm',
   },
   {
     id: 'm3_vybor',
@@ -62,6 +67,7 @@ export const MISSIONS: MissionDef[] = [
     winText: 'Ретрансляторы молчат. Вопрос выбора остался.',
     loseText: 'Связь потеряна. Архонт удаляется улыбаясь.',
     winKind: 'destroyRelays',
+    enemyFaction: 'helios',
   },
 ];
 

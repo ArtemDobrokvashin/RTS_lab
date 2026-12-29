@@ -320,7 +320,8 @@ export class Game {
     this.progress.faction = this.factionId;
     saveProgress(this.progress);
     // «Выбор»: Архонт обжился на трофейной технике ГЕЛИОСа — у врага орбита
-    if (this.mission.winKind === 'destroyRelays') this.world.factions[TEAM_ENEMY] = 'helios';
+    // Фракция врага — по миссии (в «Выборе» Архонт сидит на технике ГЕЛИОСа)
+    this.world.factions[TEAM_ENEMY] = this.mission.enemyFaction ?? 'coalition';
     this.world.setup();
     this.renderer.buildStatic(this.world);
     if (this.mission.winKind === 'destroyRelays') {
@@ -346,6 +347,7 @@ export class Game {
     }
     this.hud.setObjective(this.mission.objective);
     this.started = true;
+    this.hud.log(FACTIONS[this.factionId].welcome, 'radio');
     this.mission.introRadio.forEach((line, i) => {
       window.setTimeout(() => this.hud.log(line, 'radio'), 600 + i * 2600);
     });

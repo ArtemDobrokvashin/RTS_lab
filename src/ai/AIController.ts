@@ -1,6 +1,6 @@
 import { World } from '../sim/World';
 import { UNIT_DEFS, BUILDING_DEFS } from '../config';
-import type { Team } from '../types';
+import type { BuildingKind, Team } from '../types';
 import { isActive } from '../types';
 import { dist } from '../util';
 
@@ -17,17 +17,18 @@ const RADIO = [
 /** Базовый ИИ: State Machine (Train -> Attack -> Defend) + экономика. */
 export class AIController {
   private state: AIState = 'train';
-  private waveTimer = 35;
+  private waveTimer = 30;
   private decideTimer = 0;
   private radioTimer = 18;
   private radioIdx = 0;
   private cellTimer = 90; // первая Теневая ячейка — к середине ранней игры
   private trenchTimer = 35;
+  private uplinkTimer = 100; // ГЕЛИОС строит ретранслятор и бьёт с орбиты
 
   constructor(private world: World, private team: Team) {}
 
   /** Поставить здание кольцом вокруг штаба (первая свободная клетка по спирали). */
-  private tryPlaceNearBase(kind: 'cell' | 'trench'): boolean {
+  private tryPlaceNearBase(kind: BuildingKind): boolean {
     const hq = this.world.buildings.find((b) => b.team === this.team && b.kind === 'hq' && b.alive);
     const cx0 = hq ? this.world.grid.worldToCell(hq.x, hq.z).cx : 64;
     const cz0 = hq ? this.world.grid.worldToCell(hq.x, hq.z).cz : 64;
@@ -45,6 +46,7 @@ export class AIController {
   update(dt: number): void {
     this.cellTimer -= dt;
     this.trenchTimer -= dt;
+    this.uplinkTimer -= dt;
     const enemyTeam = this.team === 0 ? 1 : 0;
     const my = this.world.units.filter((u) => u.team === this.team && u.alive);
     const myBuildings = this.world.buildings.filter((b) => b.team === this.team && b.alive);
@@ -66,8 +68,10 @@ export class AIController {
       }
     }
 
-    // Производство войск
+    // Производство войск (экономика прежде всего: без сборщиков армия не кормит войну)
+    const economyFirst = harvesters.length < 2 && this.world.credits[this.team] < 900;
     for (const b of myBuildings) {
+      if (economyFirst) continue;
       if (!isActive(b)) continue;
       const def = BUILDING_DEFS[b.kind];
       if (!def.trains) continue;
@@ -122,6 +126,18 @@ export class AIController {
           if (this.tryPlaceNearBase('cell')) this.world.credits[this.team] -= defC.cost;
         }
       }
+      // Ретранслятор ГЕЛИОСа: орбитальный удар — главный козырь фракции
+      if (this.uplinkTimer <= 0) {
+        this.uplinkTimer = 90;
+        const defU = BUILDING_DEFS.uplink;
+        if (
+          this.world.factions[this.team] === 'helios' &&
+          this.world.credits[this.team] > defU.cost + 800 &&
+          !myBuildings.some((b) => b.kind === 'uplink')
+        ) {
+          if (this.tryPlaceNearBase('uplink')) this.world.credits[this.team] -= defU.cost;
+        }
+      }
       if (this.trenchTimer <= 0) {
         this.trenchTimer = 40;
         const defT = BUILDING_DEFS.trench;
@@ -145,6 +161,16 @@ export class AIController {
         }
         const brs = myBuildings.find((b) => b.kind === 'barracks' && isActive(b));
         if (brs && brs.queue.length < 1 && Math.random() < 0.4) this.world.queueUnit(brs, 'stalker');
+      }
+
+      // Фабрика Коалиции плодит «Цикад», ГЕЛИОС держит «Эгиду» у своих войск
+      const facFactories = myBuildings.filter((b) => b.kind === 'factory' && isActive(b));
+      if (facFactories.length > 0 && facFactories[0].queue.length < 1 && this.world.credits[this.team] > 1400) {
+        if (this.world.factions[this.team] === 'coalition' && Math.random() < 0.35) {
+          this.world.queueUnit(facFactories[0], 'bug');
+        } else if (this.world.factions[this.team] === 'helios' && Math.random() < 0.3) {
+          this.world.queueUnit(facFactories[0], 'aegis');
+        }
       }
 
       // Минёры Коалиции: кольцо мин вокруг штаба
@@ -179,9 +205,9 @@ export class AIController {
         const f = factories[0];
         if (f && f.queue.length < 1) this.world.queueUnit(f, 'arty');
         this.state = 'train';
-      } else if (army.length >= 8 && this.waveTimer <= 0) {
+      } else if (army.length >= 10 && this.waveTimer <= 0) {
         this.state = 'attack';
-        this.waveTimer = 55;
+        this.waveTimer = 45;
       } else {
         this.state = 'train';
       }
@@ -191,7 +217,8 @@ export class AIController {
       const target = this.world.buildings.find((b) => b.team === enemyTeam && b.kind === 'hq' && b.alive)
         ?? this.world.buildings.find((b) => b.team === enemyTeam && b.alive);
       if (target && army.length >= 4) {
-        this.world.issueMove(army, target.x, target.z, true);
+        // Концентрированный штурм: волна идёт бить здание, а не перемалываться в чистом поле
+        this.world.issueAttack(army, -1, target.id);
         this.world.emit('Противник перешёл в наступление', 'warn');
       }
       this.state = 'train';

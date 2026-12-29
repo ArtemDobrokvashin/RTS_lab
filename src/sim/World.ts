@@ -347,7 +347,7 @@ export class World {
       this.events.onHit?.(m.x, 1, m.z);
       for (const u of this.units) {
         if (!u.alive || u.team === m.team) continue;
-        if (dist(u.x, u.z, m.x, m.z) < 3.4 + u.radius) this.damageUnit(u.id, 200);
+        if (dist(u.x, u.z, m.x, m.z) < 3.4 + u.radius) this.damageUnit(u.id, 150);
       }
       for (const b of this.buildings) {
         if (!b.alive || b.team === m.team) continue;
@@ -378,6 +378,15 @@ export class World {
   }
 
   /** Пехота рядом со своим окопом защищена от урона вдвое. */
+  /** Союзная «Эгида» рядом: общий щит на -30% урона (окопы и Эгида не складываются — разные фракции). */
+  private aegisNear(u: Unit): boolean {
+    for (const o of this.units) {
+      if (!o.alive || o.team !== u.team || o.kind !== 'aegis') continue;
+      if (dist(o.x, o.z, u.x, u.z) < 12) return true;
+    }
+    return false;
+  }
+
   private inTrench(u: Unit): boolean {
     for (const b of this.buildings) {
       if (!b.alive || b.team !== u.team || b.kind !== 'trench') continue;
@@ -393,6 +402,15 @@ export class World {
   }
 
   /** Взломщик растворился внутри здания: оно офлайн на 60 с; комбинат отдаёт Светоч. */
+  /** «Цикада» взрывается при гибели: брызги по врагам вокруг (цепные реакции возможны). */
+  private explodeBug(u: Unit): void {
+    this.events.onHit?.(u.x, 1, u.z);
+    for (const o of this.units) {
+      if (!o.alive || o.team === u.team) continue;
+      if (dist(o.x, o.z, u.x, u.z) < 3.4 + o.radius) this.damageUnit(o.id, 60);
+    }
+  }
+
   private infiltrateBuilding(hacker: Unit, b: Building): void {
     hacker.alive = false;
     hacker.selected = false;
@@ -771,11 +789,13 @@ export class World {
     if (!u || !u.alive) return;
     if (this.time < u.markedUntil) dmg *= 1.5; // цель подсвечена наводчиком
     if (!UNIT_DEFS[u.kind].vehicle && this.inTrench(u)) dmg *= 0.5; // окоп прикрывает пехоту
+    if (this.aegisNear(u)) dmg *= 0.7; // поле «Эгиды» режет урон своим
     u.hp -= dmg;
     if (u.hp <= 0) {
       u.alive = false;
       this.unitMap.delete(id);
       this.events.onDeath?.(u.x, 1, u.z, u.kind !== 'rifleman');
+      if (u.kind === 'bug') this.explodeBug(u);
     }
   }
 
@@ -940,6 +960,9 @@ export class World {
 
   // ── Стартовая расстановка ───────────────────────────────────────────
   setup(): void {
+    for (const team of [TEAM_PLAYER, TEAM_ENEMY] as Team[]) {
+      this.credits[team] += FACTIONS[this.factions[team]].startBonus ?? 0;
+    }
     const nodeSpots: [number, number][] = [
       [-70, 70], [-58, 92], [-84, 58],
       [70, -70], [58, -92], [84, -58],
@@ -1002,6 +1025,17 @@ export class World {
     for (let i = 0; i < 2; i++) {
       const h = this.spawnUnit('harvester', team, c.x + rand(-6, 6), c.z + rand(6, 10));
       this.startHarvest(h);
+    }
+
+    // Стартовый отряд по фракции
+    const fac = this.factions[team];
+    if (fac === 'helios') {
+      this.spawnUnit('drone', team, c.x + 10, c.z - 6);
+    } else if (fac === 'coalition') {
+      this.spawnUnit('minelayer', team, c.x - 8, c.z + 6);
+    } else {
+      this.spawnUnit('stalker', team, c.x + 6, c.z + 4);
+      this.spawnUnit('stalker', team, c.x - 6, c.z + 5);
     }
   }
 

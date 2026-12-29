@@ -98,6 +98,24 @@ export const UNIT_DEFS: Record<UnitKind, UnitDef> = {
     projectileSpeed: 0, sight: 20, vehicle: false, canHarvest: false,
     desc: 'Маркирует всё, что видит: следующий урон по помеченным целям +50% на 25 с.',
   },
+  bug: {
+    kind: 'bug', name: 'Дрон «Цикада»', cost: 180, buildTime: 2,
+    hp: 25, speed: 11, radius: 0.35, range: 0, damage: 0, fireRate: 0,
+    projectileSpeed: 0, sight: 12, vehicle: true, canHarvest: false,
+    desc: 'Рой камикадзе: взрывается при гибели, задевая врагов вокруг. Только Коалиция.',
+  },
+  mortar: {
+    kind: 'mortar', name: 'Миномёт «Борода»', cost: 550, buildTime: 11,
+    hp: 150, speed: 4.4, radius: 0.85, range: 30, damage: 90, fireRate: 0.5,
+    projectileSpeed: 34, sight: 34, vehicle: true, canHarvest: false,
+    desc: 'Плотный огонь по окопам и скоплениям на средней дистанции. Только Коалиция.',
+  },
+  aegis: {
+    kind: 'aegis', name: '«Эгида»', cost: 700, buildTime: 13,
+    hp: 320, speed: 4.8, radius: 1.15, range: 0, damage: 0, fireRate: 0,
+    projectileSpeed: 0, sight: 16, vehicle: true, canHarvest: false,
+    desc: 'Генератор поля: союзники рядом получают на 30% меньше урона. Только ГЕЛИОС.',
+  },
 };
 
 // ── Здания ────────────────────────────────────────────────────────────
@@ -138,7 +156,7 @@ export const BUILDING_DEFS: Record<BuildingKind, BuildingDef> = {
   },
   factory: {
     kind: 'factory', name: 'Мастерская', cost: 1100, buildTime: 14,
-    hp: 850, w: 4, h: 4, power: -50, trains: ['apc', 'harvester', 'arty', 'minelayer'],
+    hp: 850, w: 4, h: 4, power: -50, trains: ['apc', 'harvester', 'arty', 'minelayer', 'bug', 'mortar', 'aegis'],
     desc: 'Производит бронетехнику и сборщиков.',
   },
   power: {
@@ -216,6 +234,8 @@ export interface FactionDef {
   speedMult: number; // множитель скорости юнитов
   buildingHpMult: number; // множитель прочности зданий
   superKind: 'solar' | 'sandstorm' | 'mines';
+  startBonus?: number; // стартовый Светоч сверх ECON.startCredits
+  welcome: string; // первая реплика фракции после брифинга
 }
 
 export const FACTIONS: Record<FactionId, FactionDef> = {
@@ -223,16 +243,20 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     id: 'helios', name: 'ГЕЛИОС',
     desc: 'ПВК с орбиты. «Солнечный удар» + добыча Светоча на 25% быстрее.',
     harvestMult: 1.25, speedMult: 1, buildingHpMult: 1, superKind: 'solar',
+    startBonus: 500,
+    welcome: 'Радио ГЕЛИОСа: «Орбита слушает. Небо на нашей стороне — не подведите его».',
   },
   coalition: {
     id: 'coalition', name: 'Коалиция',
     desc: 'Регулярная армия. Минёры, артиллерия и здания на 15% крепче.',
     harvestMult: 1, speedMult: 1, buildingHpMult: 1.15, superKind: 'mines',
+    welcome: 'Радио Коалиции: «Инженерные войска уже здесь. Песок принимает мины спокойно».',
   },
   storm: {
     id: 'storm', name: 'Дети бури',
     desc: 'Местные. Стелс-«Тени», все юниты на 15% быстрее и песчаная буря.',
     harvestMult: 1, speedMult: 1.15, buildingHpMult: 1, superKind: 'sandstorm',
+    welcome: 'Радио Детей бури: «Песок помнит каждого. Идите тихо».',
   },
 };
 
@@ -240,6 +264,9 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
 export const FACTION_UNITS: Partial<Record<UnitKind, FactionId>> = {
   minelayer: 'coalition',
   stalker: 'storm',
+  bug: 'coalition',
+  mortar: 'coalition',
+  aegis: 'helios',
 };
 
 export const FACTION_BUILDINGS: Partial<Record<BuildingKind, FactionId>> = {
