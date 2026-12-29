@@ -299,65 +299,228 @@ export class Renderer {
 
     // Юниты
     const unitMat = new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.25 });
-    const droneGeo = new THREE.OctahedronGeometry(0.65, 0);
-    droneGeo.scale(1, 0.55, 1.5);
-    const bugGeo = new THREE.OctahedronGeometry(0.42, 0);
-    bugGeo.scale(1, 0.6, 1.35);
-    // «Ястреб»: корпус + ротор + хвост + боковые подвески
-    const gunBody = new THREE.BoxGeometry(1.1, 0.8, 3.2);
-    const gunRotor = new THREE.CylinderGeometry(1.8, 1.8, 0.08, 10);
-    gunRotor.translate(0, 0.8, 0.2);
-    const gunTail = new THREE.BoxGeometry(0.5, 0.45, 1.5);
-    gunTail.translate(0, 0.2, -2.2);
-    const gunPodL = new THREE.BoxGeometry(0.35, 0.35, 1.7);
-    gunPodL.translate(-0.9, -0.3, 0.3);
-    const gunPodR = new THREE.BoxGeometry(0.35, 0.35, 1.7);
-    gunPodR.translate(0.9, -0.3, 0.3);
-    const gunshipGeo = mergeGeometries([gunBody, gunRotor, gunTail, gunPodL, gunPodR])!;
-    // «Скорпион»: корпус + башня + спаренные стволы
-    const aaHull = new THREE.BoxGeometry(1.9, 0.8, 2.9);
-    const aaTurret = new THREE.BoxGeometry(1.1, 0.5, 1.2);
-    aaTurret.translate(0, 0.6, -0.3);
-    const aaBarrelL = new THREE.CylinderGeometry(0.07, 0.07, 1.7, 6);
-    aaBarrelL.rotateX(Math.PI / 2);
-    aaBarrelL.translate(-0.28, 0.65, 1.0);
-    const aaBarrelR = new THREE.CylinderGeometry(0.07, 0.07, 1.7, 6);
-    aaBarrelR.rotateX(Math.PI / 2);
-    aaBarrelR.translate(0.28, 0.65, 1.0);
-    const aaGeo = mergeGeometries([aaHull, aaTurret, aaBarrelL, aaBarrelR])!;
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x35302a, roughness: 0.55, metalness: 0.45 });
+
+    // Составные низкополигональные модели: части сливаются в две группы материалов
+    // (0 — командный цвет, 1 — тёмный металл/стекло). Силуэт важнее мелочей.
+    type Part = { g: THREE.BufferGeometry; m: 0 | 1; p: [number, number, number]; r: [number, number, number]; sc?: [number, number, number] };
+    const part = (
+      g: THREE.BufferGeometry, m: 0 | 1, p: [number, number, number],
+      r: [number, number, number] = [0, 0, 0], sc?: [number, number, number],
+    ): Part => ({ g, m, p, r, sc });
+    const buildUnitGeo = (parts: Part[]): THREE.BufferGeometry => {
+      const buckets: THREE.BufferGeometry[][] = [[], []];
+      for (const pt of parts) {
+        let g: THREE.BufferGeometry = pt.g.index ? pt.g.toNonIndexed() : pt.g.clone();
+        const mtx = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(pt.r[0], pt.r[1], pt.r[2]));
+        if (pt.sc) mtx.multiply(new THREE.Matrix4().makeScale(pt.sc[0], pt.sc[1], pt.sc[2]));
+        mtx.setPosition(pt.p[0], pt.p[1], pt.p[2]);
+        g = g.applyMatrix4(mtx);
+        buckets[pt.m].push(g);
+      }
+      const teamGeo = mergeGeometries(buckets[0])!;
+      const darkGeo = mergeGeometries(buckets[1])!;
+      return mergeGeometries([teamGeo, darkGeo], true)!;
+    };
+    const wheels = (xOff: number, zs: number[], r: number, y: number): Part[] => {
+      const out: Part[] = [];
+      for (const z of zs) {
+        for (const sx of [-1, 1]) {
+          out.push(part(new THREE.CylinderGeometry(r, r, 0.28, 10), 1, [sx * xOff, y, z], [0, 0, Math.PI / 2]));
+          out.push(part(new THREE.CylinderGeometry(r * 0.45, r * 0.45, 0.34, 8), 0, [sx * xOff, y, z], [0, 0, Math.PI / 2]));
+        }
+      }
+      return out;
+    };
+    // Пехотинец: ноги в шаге, торс с бронежилетом, руки к оружию, голова с шлемом/капюшоном
+    const soldierParts = (o: { bulk?: number; hood?: boolean; tanks?: boolean; terminal?: boolean; heavy?: boolean } = {}): Part[] => {
+      const b = o.bulk ?? 1;
+      const parts: Part[] = [
+        part(new THREE.BoxGeometry(0.2 * b, 0.55, 0.24), 1, [-0.16 * b, -0.58, 0.1], [-0.38, 0, 0.06]),
+        part(new THREE.BoxGeometry(0.2 * b, 0.55, 0.24), 1, [0.16 * b, -0.58, -0.12], [0.3, 0, -0.06]),
+        part(new THREE.BoxGeometry(0.22 * b, 0.12, 0.36), 1, [-0.16 * b, -0.82, 0.26]),
+        part(new THREE.BoxGeometry(0.22 * b, 0.12, 0.36), 1, [0.16 * b, -0.8, -0.05]),
+        part(new THREE.BoxGeometry(0.58 * b, 0.6, 0.36), 0, [0, 0.02, 0], [0.08, 0, 0]),
+        part(new THREE.BoxGeometry(0.64 * b, 0.44, 0.44), 1, [0, 0.06, 0.02], [0.08, 0, 0]),
+        part(new THREE.SphereGeometry(0.21, 10, 8), 0, [0, 0.52, 0.02]),
+        part(new THREE.BoxGeometry(0.16 * b, 0.16, 0.5), 0, [-0.3 * b, 0.18, 0.28], [-0.55, 0.25, 0]),
+        part(new THREE.BoxGeometry(0.16 * b, 0.16, 0.5), 0, [0.3 * b, 0.18, 0.28], [-0.55, -0.25, 0]),
+      ];
+      if (o.terminal) {
+        parts.push(part(new THREE.BoxGeometry(0.5, 0.62, 0.28), 0, [0, 0.12, -0.36]));
+        parts.push(part(new THREE.CylinderGeometry(0.03, 0.03, 0.7, 5), 1, [0.18, 0.62, -0.36]));
+        parts.push(part(new THREE.SphereGeometry(0.07, 8, 6), 1, [0.18, 0.99, -0.36]));
+        parts.push(part(new THREE.BoxGeometry(0.34, 0.1, 0.06), 1, [0, 0.54, 0.21]));
+        parts.push(part(new THREE.BoxGeometry(0.1, 0.14, 0.7), 1, [0.16, 0.3, 0.5], [0.02, 0.12, 0]));
+      } else if (o.tanks) {
+        parts.push(part(new THREE.CylinderGeometry(0.13, 0.13, 0.55, 8), 0, [-0.16, 0.12, -0.34]));
+        parts.push(part(new THREE.CylinderGeometry(0.13, 0.13, 0.55, 8), 0, [0.16, 0.12, -0.34]));
+        parts.push(part(new THREE.BoxGeometry(0.4, 0.3, 0.18), 1, [-0.36, -0.18, 0.05]));
+      } else {
+        parts.push(part(new THREE.BoxGeometry(0.42 * b, 0.48, 0.24), 0, [0, 0.05, -0.33]));
+      }
+      if (o.hood) {
+        parts.push(part(new THREE.ConeGeometry(0.3, 0.55, 8), 1, [0, 0.62, -0.02], [0.25, 0, 0]));
+        parts.push(part(new THREE.ConeGeometry(0.5, 0.85, 8), 1, [0, -0.05, -0.28], [0.35, 0, 0]));
+        parts.push(part(new THREE.BoxGeometry(0.06, 0.34, 0.1), 1, [-0.34, 0.1, 0.5], [0.9, 0, 0.2]));
+        parts.push(part(new THREE.BoxGeometry(0.06, 0.34, 0.1), 1, [0.34, 0.1, 0.5], [0.9, 0, -0.2]));
+      } else {
+        parts.push(part(new THREE.SphereGeometry(0.27, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), 1, [0, 0.56, 0.02]));
+      }
+      if (o.heavy) {
+        parts.push(part(new THREE.BoxGeometry(0.2, 0.26, 1.15), 1, [0.12, 0.28, 0.62], [0.05, 0, 0]));
+        parts.push(part(new THREE.CylinderGeometry(0.16, 0.16, 0.3, 8), 1, [0.12, 0.14, 0.35], [0, 0, Math.PI / 2]));
+      } else if (!o.hood) {
+        parts.push(part(new THREE.BoxGeometry(0.1, 0.16, 0.95), 1, [0.16, 0.3, 0.55], [0.02, 0.12, 0]));
+        parts.push(part(new THREE.BoxGeometry(0.08, 0.22, 0.14), 1, [0.16, 0.16, 0.5]));
+      }
+      return parts;
+    };
+    const apcGeo = buildUnitGeo([
+      part(new THREE.BoxGeometry(2.0, 0.55, 3.3), 1, [0, -0.3, 0]),
+      part(new THREE.BoxGeometry(1.9, 0.65, 3.1), 0, [0, 0.05, 0]),
+      part(new THREE.BoxGeometry(1.7, 0.3, 0.9), 0, [0, 0.28, 1.4], [-0.45, 0, 0]),
+      part(new THREE.BoxGeometry(1.15, 0.45, 1.5), 0, [0, 0.58, -0.25]),
+      part(new THREE.CylinderGeometry(0.09, 0.11, 1.7, 8), 1, [0, 0.66, 0.95], [Math.PI / 2, 0, 0]),
+      part(new THREE.BoxGeometry(0.7, 0.18, 0.7), 1, [0, 0.88, -0.6]),
+      part(new THREE.BoxGeometry(0.5, 0.35, 0.9), 0, [-1.02, 0.15, -0.9]),
+      part(new THREE.BoxGeometry(0.5, 0.35, 0.9), 0, [1.02, 0.15, -0.9]),
+      ...wheels(1.02, [-1.25, 0, 1.25], 0.44, -0.08),
+    ]);
+    const harvesterGeo = buildUnitGeo([
+      part(new THREE.BoxGeometry(2.5, 0.6, 3.5), 1, [0, -0.32, 0]),
+      part(new THREE.BoxGeometry(2.4, 0.8, 3.3), 0, [0, 0.15, -0.1]),
+      part(new THREE.BoxGeometry(2.3, 0.75, 0.9), 1, [0, -0.12, 1.95], [0.55, 0, 0]),
+      part(new THREE.CylinderGeometry(0.48, 0.48, 2.2, 12), 0, [0, 0.88, -0.6], [Math.PI / 2, 0, 0]),
+      part(new THREE.CylinderGeometry(0.14, 0.18, 0.8, 8), 1, [-0.9, 0.95, -1.55]),
+      part(new THREE.BoxGeometry(2.0, 0.45, 1.3), 0, [0, 0.72, 0.95]),
+      part(new THREE.BoxGeometry(1.1, 0.5, 0.08), 1, [0, 0.75, 1.62], [-0.15, 0, 0]),
+      ...wheels(1.32, [-1.3, 1.3], 0.62, -0.05),
+    ]);
+    const artyGeo = buildUnitGeo([
+      part(new THREE.BoxGeometry(1.9, 0.55, 3.4), 1, [0, -0.3, 0]),
+      part(new THREE.BoxGeometry(1.8, 0.6, 3.2), 0, [0, 0.12, 0]),
+      part(new THREE.BoxGeometry(1.3, 0.4, 1.6), 0, [0, 0.52, -0.7]),
+      part(new THREE.CylinderGeometry(0.13, 0.17, 3.4, 10), 1, [0, 1.0, 0.9], [Math.PI / 2 - 0.62, 0, 0]),
+      part(new THREE.BoxGeometry(0.16, 0.9, 0.16), 1, [-0.5, 0.55, 0.45], [0.5, 0, 0.25]),
+      part(new THREE.BoxGeometry(0.16, 0.9, 0.16), 1, [0.5, 0.55, 0.45], [0.5, 0, -0.25]),
+      part(new THREE.CylinderGeometry(0.17, 0.17, 0.9, 8), 0, [-0.45, 0.58, -1.35], [Math.PI / 2, 0, 0]),
+      part(new THREE.CylinderGeometry(0.17, 0.17, 0.9, 8), 0, [0, 0.58, -1.35], [Math.PI / 2, 0, 0]),
+      part(new THREE.CylinderGeometry(0.17, 0.17, 0.9, 8), 0, [0.45, 0.58, -1.35], [Math.PI / 2, 0, 0]),
+      ...wheels(0.98, [-1.3, 0, 1.3], 0.42, -0.1),
+    ]);
+    const minelayerGeo = buildUnitGeo([
+      part(new THREE.BoxGeometry(2.1, 0.6, 3.3), 1, [0, -0.3, 0]),
+      part(new THREE.BoxGeometry(2.0, 0.7, 3.1), 0, [0, 0.18, 0]),
+      part(new THREE.BoxGeometry(1.2, 0.4, 1.2), 0, [0, 0.68, 0.7]),
+      part(new THREE.BoxGeometry(2.0, 1.15, 0.28), 1, [0, 0.5, -1.75], [0.5, 0, 0]),
+      ...[-0.66, -0.22, 0.22, 0.66].map((x) => part(new THREE.CylinderGeometry(0.24, 0.24, 0.16, 10), 0, [x, 0.68, -1.95], [Math.PI / 2 - 0.5, 0, 0])),
+      part(new THREE.BoxGeometry(2.0, 0.5, 0.5), 1, [0, -0.18, 1.85], [0.65, 0, 0]),
+      ...wheels(1.08, [-1.25, 0, 1.25], 0.44, -0.08),
+    ]);
+    const mortarGeo = buildUnitGeo([
+      part(new THREE.BoxGeometry(1.7, 0.55, 2.7), 1, [0, -0.3, 0]),
+      part(new THREE.BoxGeometry(1.6, 0.6, 2.5), 0, [0, 0.12, 0]),
+      part(new THREE.CylinderGeometry(0.3, 0.37, 1.7, 10), 1, [0, 0.8, 0.25], [Math.PI / 2 - 0.85, 0, 0]),
+      part(new THREE.BoxGeometry(1.1, 0.18, 1.1), 1, [0, 0.48, 0.35], [0.2, 0, 0]),
+      part(new THREE.BoxGeometry(0.55, 0.4, 0.9), 0, [-0.55, 0.52, -0.8]),
+      part(new THREE.BoxGeometry(0.55, 0.4, 0.9), 0, [0.55, 0.52, -0.8]),
+      ...wheels(0.9, [-0.95, 0.95], 0.4, -0.12),
+    ]);
+    const aaGeo2 = buildUnitGeo([
+      part(new THREE.BoxGeometry(1.95, 0.55, 3.0), 1, [0, -0.3, 0]),
+      part(new THREE.BoxGeometry(1.85, 0.6, 2.9), 0, [0, 0.12, 0]),
+      part(new THREE.BoxGeometry(1.5, 0.5, 1.3), 0, [0, 0.6, -0.3]),
+      part(new THREE.CylinderGeometry(0.07, 0.07, 1.9, 6), 1, [-0.3, 0.72, 0.95], [Math.PI / 2, 0, 0]),
+      part(new THREE.CylinderGeometry(0.07, 0.07, 1.9, 6), 1, [0.3, 0.72, 0.95], [Math.PI / 2, 0, 0]),
+      part(new THREE.BoxGeometry(0.9, 0.16, 0.6), 1, [0, 0.98, -0.75], [-0.3, 0, 0]),
+      part(new THREE.CylinderGeometry(0.04, 0.04, 0.8, 5), 1, [-0.7, 0.82, -1.1]),
+      ...wheels(1.0, [-1.15, 0, 1.15], 0.43, -0.09),
+    ]);
+    const gunshipGeo2 = buildUnitGeo([
+      part(new THREE.CylinderGeometry(0.34, 0.58, 3.4, 10), 0, [0, 0, -0.2], [Math.PI / 2, 0, 0]),
+      part(new THREE.SphereGeometry(0.5, 10, 8), 1, [0, 0.18, 1.35], [0, 0, 0], [1, 0.75, 1.35]),
+      part(new THREE.BoxGeometry(3.2, 0.14, 0.95), 0, [0, 0.05, 0.35]),
+      part(new THREE.CylinderGeometry(0.2, 0.2, 1.9, 8), 1, [-1.4, -0.32, 0.4], [Math.PI / 2, 0, 0]),
+      part(new THREE.CylinderGeometry(0.2, 0.2, 1.9, 8), 1, [1.4, -0.32, 0.4], [Math.PI / 2, 0, 0]),
+      part(new THREE.ConeGeometry(0.2, 0.55, 8), 1, [-1.4, -0.32, 1.55], [Math.PI / 2, 0, 0]),
+      part(new THREE.ConeGeometry(0.2, 0.55, 8), 1, [1.4, -0.32, 1.55], [Math.PI / 2, 0, 0]),
+      part(new THREE.BoxGeometry(0.14, 1.0, 0.85), 0, [0, 0.55, -2.15]),
+      part(new THREE.BoxGeometry(1.5, 0.12, 0.5), 0, [0, 0.25, -2.2]),
+      part(new THREE.BoxGeometry(0.08, 0.9, 0.3), 1, [0.12, 0.55, -2.35], [0, 0, 0.5]),
+      part(new THREE.CylinderGeometry(0.16, 0.16, 0.5, 8), 1, [0, 0.85, 0.1]),
+      part(new THREE.BoxGeometry(3.9, 0.07, 0.32), 1, [0, 1.12, 0.1]),
+      part(new THREE.BoxGeometry(0.32, 0.07, 3.9), 1, [0, 1.12, 0.1]),
+      part(new THREE.BoxGeometry(0.12, 0.12, 2.2), 1, [-0.75, -0.95, 0.2]),
+      part(new THREE.BoxGeometry(0.12, 0.12, 2.2), 1, [0.75, -0.95, 0.2]),
+      part(new THREE.BoxGeometry(0.12, 0.9, 0.12), 1, [-0.75, -0.5, 0.9]),
+      part(new THREE.BoxGeometry(0.12, 0.9, 0.12), 1, [0.75, -0.5, 0.9]),
+      part(new THREE.BoxGeometry(0.12, 0.9, 0.12), 1, [-0.75, -0.5, -0.5]),
+      part(new THREE.BoxGeometry(0.12, 0.9, 0.12), 1, [0.75, -0.5, -0.5]),
+      part(new THREE.SphereGeometry(0.26, 8, 6), 1, [0, -0.42, 1.55]),
+    ]);
+    const droneGeo2 = buildUnitGeo([
+      part(new THREE.OctahedronGeometry(0.62, 0), 0, [0, 0, 0], [0, 0, 0], [1, 0.55, 1.45]),
+      part(new THREE.BoxGeometry(0.85, 0.07, 0.22), 1, [0, 0.38, 0.25]),
+      part(new THREE.BoxGeometry(0.22, 0.07, 0.85), 1, [0, 0.38, 0.25]),
+      part(new THREE.SphereGeometry(0.17, 8, 6), 1, [0, -0.12, 0.62]),
+      part(new THREE.BoxGeometry(0.1, 0.1, 0.5), 1, [0.3, -0.25, 0.35], [0.3, 0.2, 0]),
+      part(new THREE.BoxGeometry(0.1, 0.1, 0.5), 1, [-0.3, -0.25, 0.35], [0.3, -0.2, 0]),
+    ]);
+    const bugGeo2 = buildUnitGeo([
+      part(new THREE.OctahedronGeometry(0.42, 0), 0, [0, 0, 0], [0, 0, 0], [1, 0.6, 1.35]),
+      part(new THREE.SphereGeometry(0.13, 8, 6), 1, [0, 0.05, 0.48]),
+      ...[-1, 1].flatMap((sx) => [0.35, 0, -0.35].map((z) => part(new THREE.BoxGeometry(0.55, 0.07, 0.07), 1, [sx * 0.45, -0.18, z], [0, sx * 0.5, sx * -0.5]))),
+    ]);
+    const markerGeo = buildUnitGeo([
+      part(new THREE.BoxGeometry(0.85, 0.9, 0.8), 0, [0, 0.3, 0]),
+      part(new THREE.CylinderGeometry(0.3, 0.34, 0.4, 10), 1, [0, 0.38, 0.5], [Math.PI / 2, 0, 0]),
+      part(new THREE.CylinderGeometry(0.05, 0.05, 0.9, 5), 1, [0.32, 1.05, -0.2], [0, 0, -0.15]),
+      part(new THREE.SphereGeometry(0.09, 8, 6), 1, [0.39, 1.5, -0.2]),
+      ...[-1, 0, 1].map((i) => part(new THREE.CylinderGeometry(0.05, 0.05, 1.1, 5), 1, [i * 0.42, -0.4, -0.1], [0.45, 0, i * -0.4])),
+    ]);
+    const aegisGeo = buildUnitGeo([
+      part(new THREE.SphereGeometry(1.15, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), 0, [0, -0.1, 0]),
+      part(new THREE.CylinderGeometry(1.3, 1.45, 0.35, 10), 1, [0, -0.38, 0]),
+      ...[0, 1, 2, 3].map((i) => {
+        const a = (i / 4) * Math.PI * 2 + 0.4;
+        return part(new THREE.BoxGeometry(0.22, 0.8, 0.22), 1, [Math.cos(a) * 1.15, -0.05, Math.sin(a) * 1.15]);
+      }),
+      part(new THREE.SphereGeometry(0.3, 10, 8), 1, [0, 1.12, 0]),
+    ]);
     const geos: Record<UnitKind, THREE.BufferGeometry> = {
-      rifleman: new THREE.CapsuleGeometry(0.32, 0.85, 3, 8),
-      apc: new THREE.BoxGeometry(2.0, 0.95, 3.0),
-      harvester: new THREE.BoxGeometry(2.5, 1.25, 3.4),
-      drone: droneGeo,
-      arty: new THREE.BoxGeometry(1.7, 0.9, 3.6),
-      minelayer: new THREE.BoxGeometry(2.2, 1.0, 3.2),
-      stalker: new THREE.CapsuleGeometry(0.28, 0.95, 3, 8),
-      saboteur: new THREE.CapsuleGeometry(0.34, 0.85, 3, 8),
-      hacker: new THREE.CapsuleGeometry(0.26, 0.95, 3, 8),
-      marker: new THREE.BoxGeometry(0.95, 1.25, 0.95),
-      bug: bugGeo,
-      mortar: new THREE.BoxGeometry(1.5, 0.8, 2.6),
-      aegis: new THREE.SphereGeometry(1.15, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2),
-      gunship: gunshipGeo,
-      aa: aaGeo,
+      rifleman: buildUnitGeo(soldierParts()),
+      apc: apcGeo,
+      harvester: harvesterGeo,
+      drone: droneGeo2,
+      arty: artyGeo,
+      minelayer: minelayerGeo,
+      stalker: buildUnitGeo(soldierParts({ hood: true })),
+      saboteur: buildUnitGeo(soldierParts({ bulk: 1.22, tanks: true, heavy: true })),
+      hacker: buildUnitGeo(soldierParts({ terminal: true })),
+      marker: markerGeo,
+      bug: bugGeo2,
+      mortar: mortarGeo,
+      aegis: aegisGeo,
+      gunship: gunshipGeo2,
+      aa: aaGeo2,
     };
     this.unitMeshes = {
-      rifleman: new THREE.InstancedMesh(geos.rifleman, unitMat, MAX_UNITS),
-      apc: new THREE.InstancedMesh(geos.apc, unitMat, MAX_UNITS),
-      harvester: new THREE.InstancedMesh(geos.harvester, unitMat, MAX_UNITS),
-      drone: new THREE.InstancedMesh(geos.drone, unitMat, MAX_UNITS),
-      arty: new THREE.InstancedMesh(geos.arty, unitMat, MAX_UNITS),
-      minelayer: new THREE.InstancedMesh(geos.minelayer, unitMat, MAX_UNITS),
-      stalker: new THREE.InstancedMesh(geos.stalker, unitMat, MAX_UNITS),
-      saboteur: new THREE.InstancedMesh(geos.saboteur, unitMat, MAX_UNITS),
-      hacker: new THREE.InstancedMesh(geos.hacker, unitMat, MAX_UNITS),
-      marker: new THREE.InstancedMesh(geos.marker, unitMat, MAX_UNITS),
-      bug: new THREE.InstancedMesh(geos.bug, unitMat, MAX_UNITS),
-      mortar: new THREE.InstancedMesh(geos.mortar, unitMat, MAX_UNITS),
-      aegis: new THREE.InstancedMesh(geos.aegis, unitMat, MAX_UNITS),
-      gunship: new THREE.InstancedMesh(geos.gunship, unitMat, MAX_UNITS),
-      aa: new THREE.InstancedMesh(geos.aa, unitMat, MAX_UNITS),
+      rifleman: new THREE.InstancedMesh(geos.rifleman, [unitMat, darkMat], MAX_UNITS),
+      apc: new THREE.InstancedMesh(geos.apc, [unitMat, darkMat], MAX_UNITS),
+      harvester: new THREE.InstancedMesh(geos.harvester, [unitMat, darkMat], MAX_UNITS),
+      drone: new THREE.InstancedMesh(geos.drone, [unitMat, darkMat], MAX_UNITS),
+      arty: new THREE.InstancedMesh(geos.arty, [unitMat, darkMat], MAX_UNITS),
+      minelayer: new THREE.InstancedMesh(geos.minelayer, [unitMat, darkMat], MAX_UNITS),
+      stalker: new THREE.InstancedMesh(geos.stalker, [unitMat, darkMat], MAX_UNITS),
+      saboteur: new THREE.InstancedMesh(geos.saboteur, [unitMat, darkMat], MAX_UNITS),
+      hacker: new THREE.InstancedMesh(geos.hacker, [unitMat, darkMat], MAX_UNITS),
+      marker: new THREE.InstancedMesh(geos.marker, [unitMat, darkMat], MAX_UNITS),
+      bug: new THREE.InstancedMesh(geos.bug, [unitMat, darkMat], MAX_UNITS),
+      mortar: new THREE.InstancedMesh(geos.mortar, [unitMat, darkMat], MAX_UNITS),
+      aegis: new THREE.InstancedMesh(geos.aegis, [unitMat, darkMat], MAX_UNITS),
+      gunship: new THREE.InstancedMesh(geos.gunship, [unitMat, darkMat], MAX_UNITS),
+      aa: new THREE.InstancedMesh(geos.aa, [unitMat, darkMat], MAX_UNITS),
     };
     for (const k of Object.keys(this.unitMeshes) as UnitKind[]) {
       const m = this.unitMeshes[k];
