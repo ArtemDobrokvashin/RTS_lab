@@ -7,7 +7,7 @@ export class CameraController {
   target = new THREE.Vector3(-95, 0, 95);
   yaw = Math.PI * 0.25;
   pitch = 1.02;
-  dist = 100;
+  dist = 78;
 
   constructor(private camera: THREE.PerspectiveCamera) {
     this.apply();
@@ -37,7 +37,7 @@ export class CameraController {
   }
 
   zoom(delta: number): void {
-    this.dist = clamp(this.dist * Math.exp(delta * 0.0012), 30, 200);
+    this.dist = clamp(this.dist * Math.exp(delta * 0.0012), 24, 170);
   }
 
   jumpTo(x: number, z: number): void {
