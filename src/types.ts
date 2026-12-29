@@ -49,6 +49,7 @@ export interface Unit {
   carry: number;
   gatherTimer: number;
   garrisonId: number; // башня-цель/текущий гарнизон (-1 — нет)
+  aimAngle: number; // куда смотрит башня/оружие (рендер башен техники)
   kills: number; // убийства для ветеранства
   rank: number; // 0 новобранец, 1 ветеран, 2 элита
   stealth: boolean; // «Тень»: невидима, пока враг не подойдёт вплотную

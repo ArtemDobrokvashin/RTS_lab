@@ -87,11 +87,12 @@ export class World {
       state: 'idle', flow: null, flowTx: x, flowTz: z, tx: x, tz: z,
       targetUnitId: -1, targetBuildingId: -1, nodeId: -1, homeId: -1,
       cooldown: 0, carry: 0, gatherTimer: 0, selected: false, alive: true, holdPosition: false,
-      garrisonId: -1, kills: 0, rank: 0,
+      garrisonId: -1, aimAngle: 0, kills: 0, rank: 0,
       stealth: def.stealth ?? false, detected: false, mineCd: 0, markedUntil: 0,
     };
     this.units.push(u);
     this.unitMap.set(u.id, u);
+    u.aimAngle = u.angle;
     return u;
   }
 
@@ -766,6 +767,7 @@ export class World {
     }
     const d = dist(u.x, u.z, t.x, t.z);
     if (d <= u.range) {
+      u.aimAngle = Math.atan2(t.x - u.x, t.z - u.z);
       u.angle = Math.atan2(t.x - u.x, t.z - u.z);
       if (u.cooldown <= 0 && u.damage > 0) {
         const stormSlow = this.stormTimer > 0 && u.team !== this.stormTeam ? 1.8 : 1;
@@ -967,7 +969,7 @@ export class World {
         tx: u.tx, tz: u.tz, targetUnitId: u.targetUnitId, targetBuildingId: u.targetBuildingId,
         nodeId: u.nodeId, homeId: u.homeId, cooldown: u.cooldown, carry: u.carry,
         gatherTimer: u.gatherTimer, stealth: u.stealth, detected: u.detected, mineCd: u.mineCd,
-        markedUntil: u.markedUntil, garrisonId: u.garrisonId, kills: u.kills, rank: u.rank,
+        markedUntil: u.markedUntil, garrisonId: u.garrisonId, aimAngle: u.aimAngle, kills: u.kills, rank: u.rank,
         holdPosition: u.holdPosition,
       })),
       buildings: this.buildings.filter((b) => b.alive).map((b) => ({
