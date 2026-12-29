@@ -168,9 +168,14 @@ export const BUILDING_DEFS: Record<BuildingKind, BuildingDef> = {
     trains: ['saboteur', 'hacker', 'marker'],
     desc: 'Готовит диверсантов Sabotage-слоя: подрывника, взломщика и наводчика.',
   },
+  trench: {
+    kind: 'trench', name: 'Окоп', cost: 350, buildTime: 6,
+    hp: 750, w: 2, h: 2, power: 0, sight: 14,
+    desc: 'Пехота рядом с окопом получает вдвое меньше урона. Только Коалиция.',
+  },
 };
 
-export const BUILD_ORDER: BuildingKind[] = ['refinery', 'barracks', 'factory', 'power', 'turret', 'uplink', 'totem', 'cell'];
+export const BUILD_ORDER: BuildingKind[] = ['refinery', 'barracks', 'factory', 'power', 'turret', 'uplink', 'totem', 'cell', 'trench'];
 
 // ── Экономика ─────────────────────────────────────────────────────────
 export const ECON = {
@@ -240,4 +245,5 @@ export const FACTION_UNITS: Partial<Record<UnitKind, FactionId>> = {
 export const FACTION_BUILDINGS: Partial<Record<BuildingKind, FactionId>> = {
   uplink: 'helios',
   totem: 'storm',
+  trench: 'coalition',
 };

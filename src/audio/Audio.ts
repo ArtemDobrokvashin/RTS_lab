@@ -3,6 +3,9 @@ export class Audio {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private muted = false;
+  private windGain: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private stormOn = false;
 
   ensure(): void {
     if (!this.ctx) {
@@ -12,8 +15,45 @@ export class Audio {
       this.master = this.ctx.createGain();
       this.master.gain.value = this.muted ? 0 : 0.22;
       this.master.connect(this.ctx.destination);
+      this.startWind();
     }
     if (this.ctx.state === 'suspended') void this.ctx.resume();
+  }
+
+  private startWind(): void {
+    if (!this.ctx || !this.master || this.windGain) return;
+    const len = this.ctx.sampleRate * 2;
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let v = 0;
+    for (let i = 0; i < len; i++) {
+      v = v * 0.98 + (Math.random() * 2 - 1) * 0.02; // мягкий розовый шум — дыхание пустыни
+      data[i] = v * 8;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    this.windFilter = this.ctx.createBiquadFilter();
+    this.windFilter.type = 'bandpass';
+    this.windFilter.frequency.value = this.stormOn ? 850 : 380;
+    this.windFilter.Q.value = 0.6;
+    this.windGain = this.ctx.createGain();
+    this.windGain.gain.value = this.stormOn ? 0.55 : 0.14;
+    src.connect(this.windFilter);
+    this.windFilter.connect(this.windGain);
+    this.windGain.connect(this.master);
+    src.start();
+  }
+
+  /** Ветер: обычный бриз пустыни или песчаная буря (громче и выше). */
+  setStorm(on: boolean): void {
+    if (this.stormOn === on) return;
+    this.stormOn = on;
+    if (this.ctx && this.windGain && this.windFilter) {
+      const t = this.ctx.currentTime;
+      this.windGain.gain.setTargetAtTime(on ? 0.55 : 0.14, t, 0.8);
+      this.windFilter.frequency.setTargetAtTime(on ? 850 : 380, t, 0.8);
+    }
   }
 
   setMuted(m: boolean): void {

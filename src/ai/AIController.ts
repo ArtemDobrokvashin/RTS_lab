@@ -21,13 +21,34 @@ export class AIController {
   private decideTimer = 0;
   private radioTimer = 18;
   private radioIdx = 0;
+  private cellTimer = 90; // первая Теневая ячейка — к середине ранней игры
+  private trenchTimer = 35;
 
   constructor(private world: World, private team: Team) {}
 
+  /** Поставить здание кольцом вокруг штаба (первая свободная клетка по спирали). */
+  private tryPlaceNearBase(kind: 'cell' | 'trench'): boolean {
+    const hq = this.world.buildings.find((b) => b.team === this.team && b.kind === 'hq' && b.alive);
+    const cx0 = hq ? this.world.grid.worldToCell(hq.x, hq.z).cx : 64;
+    const cz0 = hq ? this.world.grid.worldToCell(hq.x, hq.z).cz : 64;
+    for (let r = 5; r < 20; r++) {
+      for (let i = -r; i <= r; i++) {
+        for (let j = -r; j <= r; j++) {
+          if (Math.max(Math.abs(i), Math.abs(j)) !== r) continue;
+          if (this.world.placeBuilding(kind, this.team, cx0 + i, cz0 + j, false)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   update(dt: number): void {
+    this.cellTimer -= dt;
+    this.trenchTimer -= dt;
     const enemyTeam = this.team === 0 ? 1 : 0;
     const my = this.world.units.filter((u) => u.team === this.team && u.alive);
     const myBuildings = this.world.buildings.filter((b) => b.team === this.team && b.alive);
+    const enemyBuildings = this.world.buildings.filter((b) => b.team === enemyTeam && b.alive);
     const hq = myBuildings.find((b) => b.kind === 'hq' && b.alive);
     const baseX = hq ? hq.x : 0;
     const baseZ = hq ? hq.z : 0;
@@ -61,6 +82,18 @@ export class AIController {
       }
     }
 
+    // Диверсанты атакуют здания игрока: взломщик — по экономике, подрывник — по базе
+    for (const c of my) {
+      if ((c.kind !== 'hacker' && c.kind !== 'saboteur') || c.state !== 'idle') continue;
+      const pref = c.kind === 'hacker' ? ['refinery', 'power', 'factory', 'barracks'] : ['power', 'refinery', 'factory', 'hq'];
+      let target: (typeof enemyBuildings)[number] | undefined;
+      for (const k of pref) {
+        target = enemyBuildings.find((b) => b.kind === k);
+        if (target) break;
+      }
+      if (target) this.world.issueAttack([c], -1, target.id);
+    }
+
     // Лёгкие дроны — разведка и добивание, эконом-класс волн
     if (this.world.credits[this.team] > 900) {
       const br = myBuildings.find((b) => b.kind === 'barracks' && isActive(b));
@@ -80,6 +113,39 @@ export class AIController {
     if (this.decideTimer <= 0) {
       this.decideTimer = 3;
       const invaders = enemies.filter((e) => dist(e.x, e.z, baseX, baseZ) < 48);
+
+      // Строительство: Теневая ячейка и окопы — по таймерам и при запасе Светоча
+      if (this.cellTimer <= 0) {
+        this.cellTimer = 75;
+        const defC = BUILDING_DEFS.cell;
+        if (this.world.credits[this.team] > defC.cost + 600 && !myBuildings.some((b) => b.kind === 'cell')) {
+          if (this.tryPlaceNearBase('cell')) this.world.credits[this.team] -= defC.cost;
+        }
+      }
+      if (this.trenchTimer <= 0) {
+        this.trenchTimer = 40;
+        const defT = BUILDING_DEFS.trench;
+        if (this.world.credits[this.team] > defT.cost + 500) {
+          if (this.tryPlaceNearBase('trench')) this.world.credits[this.team] -= defT.cost;
+        }
+      }
+
+      // Обучение диверсантов в ячейке
+      const cells = myBuildings.filter((b) => b.kind === 'cell' && isActive(b));
+      if (cells.length > 0 && this.world.credits[this.team] > 1300 && cells[0].queue.length < 2) {
+        const roll = Math.random();
+        const commando = roll < 0.45 ? 'hacker' : roll < 0.8 ? 'saboteur' : 'marker';
+        this.world.queueUnit(cells[0], commando);
+      }
+
+      // Дети бури: тени и буря при обороне базы
+      if (this.world.factions[this.team] === 'storm') {
+        if (this.world.stormReady(this.team) && enemies.some((e) => dist(e.x, e.z, baseX, baseZ) < 55)) {
+          this.world.castSandstorm(this.team);
+        }
+        const brs = myBuildings.find((b) => b.kind === 'barracks' && isActive(b));
+        if (brs && brs.queue.length < 1 && Math.random() < 0.4) this.world.queueUnit(brs, 'stalker');
+      }
 
       // Минёры Коалиции: кольцо мин вокруг штаба
       const layers = my.filter((u) => u.kind === 'minelayer');

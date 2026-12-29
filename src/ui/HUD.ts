@@ -100,6 +100,7 @@ export class HUD {
     const p = this.overlayEl.querySelector('p')!;
     p.textContent = text;
     const btn = this.overlayEl.querySelector('button')!;
+    btn.textContent = win ? 'К брифингу миссий' : 'Попробовать ещё раз';
     btn.onclick = () => window.location.reload();
   }
 

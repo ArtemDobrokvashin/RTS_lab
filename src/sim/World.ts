@@ -377,6 +377,15 @@ export class World {
     return true;
   }
 
+  /** Пехота рядом со своим окопом защищена от урона вдвое. */
+  private inTrench(u: Unit): boolean {
+    for (const b of this.buildings) {
+      if (!b.alive || b.team !== u.team || b.kind !== 'trench') continue;
+      if (dist(u.x, u.z, b.x, b.z) < 7) return true;
+    }
+    return false;
+  }
+
   private rectDist(x: number, z: number, b: Building): number {
     const dx = Math.max(0, Math.abs(x - b.x) - (b.w * CELL) / 2);
     const dz = Math.max(0, Math.abs(z - b.z) - (b.h * CELL) / 2);
@@ -761,6 +770,7 @@ export class World {
     const u = this.unitMap.get(id);
     if (!u || !u.alive) return;
     if (this.time < u.markedUntil) dmg *= 1.5; // цель подсвечена наводчиком
+    if (!UNIT_DEFS[u.kind].vehicle && this.inTrench(u)) dmg *= 0.5; // окоп прикрывает пехоту
     u.hp -= dmg;
     if (u.hp <= 0) {
       u.alive = false;

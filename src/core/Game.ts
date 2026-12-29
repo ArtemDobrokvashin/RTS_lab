@@ -7,6 +7,8 @@ import { Audio } from '../audio/Audio';
 import { AIController } from '../ai/AIController';
 import { Minimap } from './Minimap';
 import { MISSIONS, getMission } from '../story/missions';
+import { loadProgress, saveProgress, markDone, isMissionUnlocked } from '../story/progress';
+import type { Progress } from '../story/progress';
 import type { MissionDef } from '../story/missions';
 import { SIM_DT, TEAM_PLAYER, TEAM_ENEMY, BUILDING_DEFS, BUILD_ORDER, FACTIONS, FACTION_BUILDINGS } from '../config';
 import type { Building, BuildingKind, FactionId, ResourceNode, Unit, UnitKind } from '../types';
@@ -26,6 +28,7 @@ export class Game {
   started = false; // брифинг показан — симуляция ждёт кнопку «В бой»
   mission: MissionDef = MISSIONS[0];
   missionId = 'm1_forpost';
+  progress: Progress = { done: [], faction: null };
   factionId: FactionId = 'helios';
   private lastDt = 0;
   private holdProgress = 0;
@@ -81,8 +84,16 @@ export class Game {
     this.input = new Input(canvas, this);
     this.ai = new AIController(this.world, TEAM_ENEMY);
 
+    const prog = loadProgress();
+    this.progress = prog;
+    if (prog.faction && FACTIONS[prog.faction as FactionId]) this.factionId = prog.faction as FactionId;
+    const order = MISSIONS.map((m) => m.id);
+    const missionList = MISSIONS.map((m, i) => ({
+      ...m,
+      locked: m.locked || !isMissionUnlocked(i, prog.done, order),
+    }));
     this.hud.showBriefing({
-      missions: MISSIONS,
+      missions: missionList,
       missionId: this.missionId,
       factions: Object.values(FACTIONS),
       factionId: this.factionId,
@@ -123,6 +134,7 @@ export class Game {
     }
     this.renderer.sync(this.world, dt);
     this.renderer.render();
+    this.audio.setStorm(this.world.stormTimer > 0);
     this.hud.update(this.world, dt);
   }
 
@@ -305,6 +317,8 @@ export class Game {
   private begin(): void {
     this.mission = getMission(this.missionId);
     this.world.factions[TEAM_PLAYER] = this.factionId;
+    this.progress.faction = this.factionId;
+    saveProgress(this.progress);
     // «Выбор»: Архонт обжился на трофейной технике ГЕЛИОСа — у врага орбита
     if (this.mission.winKind === 'destroyRelays') this.world.factions[TEAM_ENEMY] = 'helios';
     this.world.setup();
@@ -476,6 +490,10 @@ export class Game {
   private endGame(win: boolean): void {
     if (this.over) return;
     this.over = true;
+    if (win) {
+      this.progress = markDone(this.progress, this.mission.id);
+      saveProgress(this.progress);
+    }
     this.hud.showOverlay(
       win,
       win ? this.mission.winText : this.mission.loseText,

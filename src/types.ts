@@ -3,7 +3,7 @@
 export type Team = 0 | 1;
 
 export type UnitKind = 'rifleman' | 'apc' | 'harvester' | 'drone' | 'arty' | 'minelayer' | 'stalker' | 'saboteur' | 'hacker' | 'marker';
-export type BuildingKind = 'hq' | 'refinery' | 'barracks' | 'factory' | 'power' | 'turret' | 'uplink' | 'totem' | 'cell';
+export type BuildingKind = 'hq' | 'refinery' | 'barracks' | 'factory' | 'power' | 'turret' | 'uplink' | 'totem' | 'cell' | 'trench';
 
 export type FactionId = 'helios' | 'coalition' | 'storm';
 

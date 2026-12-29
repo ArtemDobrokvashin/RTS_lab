@@ -593,15 +593,17 @@ export class Renderer {
     const h = def.h * CELL;
     const base = new THREE.Color(TEAM_COLORS[team]);
     const mat = new THREE.MeshStandardMaterial({ color: base, roughness: 0.7, metalness: 0.2 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w * 0.92, 2.6, h * 0.92), mat);
-    body.position.y = 1.3;
-    g.add(body);
-    const roof = new THREE.Mesh(
-      new THREE.BoxGeometry(w * 0.62, 0.7, h * 0.62),
-      new THREE.MeshStandardMaterial({ color: base.clone().multiplyScalar(0.65), roughness: 0.85 }),
-    );
-    roof.position.y = 2.9;
-    g.add(roof);
+    if (kind !== 'trench') {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(w * 0.92, 2.6, h * 0.92), mat);
+      body.position.y = 1.3;
+      g.add(body);
+      const roof = new THREE.Mesh(
+        new THREE.BoxGeometry(w * 0.62, 0.7, h * 0.62),
+        new THREE.MeshStandardMaterial({ color: base.clone().multiplyScalar(0.65), roughness: 0.85 }),
+      );
+      roof.position.y = 2.9;
+      g.add(roof);
+    }
 
     if (kind === 'turret') {
       const head = new THREE.Group();
@@ -679,6 +681,25 @@ export class Renderer {
       );
       eye.position.y = ty + 0.5;
       g.add(eye);
+    }
+    if (kind === 'trench') {
+      // Мешки с песком по периметру — низкий вал вместо корпуса
+      const rimMat = new THREE.MeshStandardMaterial({ color: 0xa8905e, roughness: 1 });
+      const mkWall = (x: number, z: number, ww: number, dd: number): void => {
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(ww, 0.9, dd), rimMat);
+        wall.position.set(x, 0.45, z);
+        g.add(wall);
+      };
+      mkWall(0, -h / 2 + 0.45, w * 0.98, 0.9);
+      mkWall(0, h / 2 - 0.45, w * 0.98, 0.9);
+      mkWall(-w / 2 + 0.45, 0, 0.9, h * 0.98);
+      mkWall(w / 2 - 0.45, 0, 0.9, h * 0.98);
+      const flag = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.06, 0.06, 2.2, 6),
+        new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.6, metalness: 0.5 }),
+      );
+      flag.position.set(0, 1.1, 0);
+      g.add(flag);
     }
     return g;
   }
