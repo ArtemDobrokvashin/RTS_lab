@@ -62,7 +62,7 @@ export const UNIT_DEFS: Record<UnitKind, UnitDef> = {
     kind: 'drone', name: 'Дрон «Оса»', cost: 250, buildTime: 3,
     hp: 45, speed: 9.5, radius: 0.5, range: 10, damage: 13, fireRate: 2.2,
     projectileSpeed: 65, sight: 13, vehicle: true, canHarvest: false,
-    desc: 'Быстрый лёгкий дрон. Разведка, рейды и добивание раненых.',
+    desc: 'Быстрый лёгкий дрон. Разведка, рейды и добивание раненых. Дроны Коалиции патрулируют сами и в рое (3+) бьют на 30% сильнее.',
   },
   arty: {
     kind: 'arty', name: 'Артиллерия «Гром»', cost: 800, buildTime: 14,

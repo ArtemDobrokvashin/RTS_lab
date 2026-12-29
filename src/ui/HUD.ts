@@ -46,6 +46,8 @@ export class HUD {
   private buildBarEl = el('buildbar');
   private overlayEl = el('overlay');
   private muteBtn = el('mutebtn');
+  private saveBtn = el('savebtn');
+  private loadBtn = el('loadbtn');
   private superEl = el('super');
   private briefEl = el('briefing');
   private briefOpts: BriefingOpts | null = null;
@@ -60,6 +62,8 @@ export class HUD {
     this.buildBuildBar();
     this.unitCapEl.textContent = '∞';
     this.muteBtn.addEventListener('click', () => this.game.toggleMute());
+    this.saveBtn.addEventListener('click', () => this.game.saveGame());
+    this.loadBtn.addEventListener('click', () => this.game.loadGame());
   }
 
   private buildBuildBar(): void {
@@ -96,6 +100,14 @@ export class HUD {
     this.objectiveEl.textContent = text;
   }
 
+  hideEnd(): void {
+    this.overlayEl.className = '';
+  }
+
+  hideBriefing(): void {
+    this.briefEl.className = '';
+  }
+
   showOverlay(win: boolean, text: string): void {
     this.overlayEl.className = 'show ' + (win ? 'win' : 'lose');
     const h1 = this.overlayEl.querySelector('h1')!;
@@ -111,6 +123,10 @@ export class HUD {
     this.briefOpts = opts;
     this.briefEl.className = 'show';
     this.renderBriefing();
+    el<HTMLButtonElement>('brief-load').onclick = () => {
+      this.briefEl.className = '';
+      this.game.loadGame();
+    };
     el<HTMLButtonElement>('brief-start').onclick = () => {
       this.briefEl.className = '';
       opts.onStart();
@@ -175,6 +191,8 @@ export class HUD {
       });
       fBox.appendChild(b);
     }
+
+    el<HTMLButtonElement>('brief-load').style.display = this.game.hasSave() ? '' : 'none';
   }
 
   private signature(world: World): string {

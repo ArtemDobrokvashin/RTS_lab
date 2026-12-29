@@ -50,6 +50,8 @@
       #clock { color: var(--muted); font-variant-numeric: tabular-nums; }
       #mutebtn { cursor: pointer; color: var(--muted); padding: 2px 6px; }
       #mutebtn:hover { color: var(--teal); }
+      #savebtn, #loadbtn { cursor: pointer; color: var(--muted); padding: 2px 6px; }
+      #savebtn:hover, #loadbtn:hover { color: var(--teal); }
 
       /* Лог сообщений / радио */
       #msglog {
@@ -158,7 +160,7 @@
         <span id="objective">Уничтожь штаб противника</span>
         <span id="super" title="«Солнечный удар»: нужен Ретранслятор">☀ —</span>
         <span id="clock">00:00</span>
-        <span id="mutebtn" title="Звук (M)">♪</span>
+        <span id="savebtn" title="Сохранить миссию">💾</span><span id="loadbtn" title="Загрузить сохранённую миссию">📂</span><span id="mutebtn" title="Звук (M)">♪</span>
       </div>
 
       <div id="msglog"></div>
@@ -177,7 +179,7 @@
 
       <div id="selbox"></div>
 
-      <div id="briefing"><div class="brief-box"><h1></h1><p></p><div id="brief-missions" class="brief-opts"></div><div id="brief-difficulty" class="brief-opts"></div><div id="brief-factions" class="brief-opts"></div><button id="brief-start">В бой</button></div></div>
+      <div id="briefing"><div class="brief-box"><h1></h1><p></p><div id="brief-missions" class="brief-opts"></div><div id="brief-difficulty" class="brief-opts"></div><div id="brief-factions" class="brief-opts"></div><button id="brief-load" style="display:none;background:#2b4a44;color:#bff5ea;margin-bottom:8px">Продолжить сохранённую миссию</button><button id="brief-start">В бой</button></div></div>
     <div id="overlay"><h1></h1><p></p><button>Начать заново</button></div>
 
       <div id="loading"><div>Дыхание Песков</div><div class="bar"><i></i></div></div>

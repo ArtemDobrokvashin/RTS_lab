@@ -59,7 +59,7 @@ export class AIController {
     const baseZ = hq ? hq.z : 0;
 
     const harvesters = my.filter((u) => u.kind === 'harvester');
-    const army = my.filter((u) => u.kind !== 'harvester');
+    const army = my.filter((u) => u.kind !== 'harvester' && u.state !== 'garrisoned'); // жильцы башен в волны не считаются
     const enemies = this.world.units.filter((u) => u.team === enemyTeam && u.alive);
 
     // Экономика: держим 2–3 сборщика
@@ -195,7 +195,8 @@ export class AIController {
         const tws = this.world.towers
           .filter((t) => t.owner !== this.team && t.occupants.length === 0)
           .sort((a, b) => dist2(a.x, a.z, baseX, baseZ) - dist2(b.x, b.z, baseX, baseZ));
-        if (tws.length > 0 && foot.length >= 2) this.world.issueGarrison(foot.slice(0, 4), tws[0].id);
+        const alreadyHolds = this.world.towers.some((t) => t.owner === this.team && t.occupants.length > 0);
+        if (tws.length > 0 && foot.length >= 2 && !alreadyHolds) this.world.issueGarrison(foot.slice(0, 2), tws[0].id);
       }
 
       // Минёры Коалиции: кольцо мин вокруг штаба
@@ -230,7 +231,7 @@ export class AIController {
         const f = factories[0];
         if (f && f.queue.length < 1) this.world.queueUnit(f, 'arty');
         this.state = 'train';
-      } else if (army.length >= DIFFICULTY[this.world.difficulty].waveSize && this.waveTimer <= 0) {
+      } else if (army.length >= DIFFICULTY[this.world.difficulty].waveSize - (this.world.time > 480 ? 3 : 0) && this.waveTimer <= 0) { // поздняя эскалация: пат к 8-й минуте недопустим
         this.state = 'attack';
         this.waveTimer = 45 * DIFFICULTY[this.world.difficulty].reaction;
       } else {

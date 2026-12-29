@@ -402,6 +402,24 @@ export class Renderer {
   }
 
   /** Статичные объекты (скалы) — после world.setup(). */
+  /** Сброс динамических объектов перед загрузкой сохранения: меши строятся заново по актуальным id. */
+  resetDynamic(): void {
+    for (const g of this.buildingMeshes.values()) this.scene.remove(g);
+    this.buildingMeshes.clear();
+    this.unitRendered.clear();
+    for (const s of this.strikes) {
+      this.scene.remove(s.beam);
+      this.scene.remove(s.ring);
+    }
+    this.strikes = [];
+    this.mineShown = 0;
+    this.markerShown = 0;
+    this.shadowShown = 0;
+    this.ringCount = 0;
+    this.barCount = 0;
+    this.projCount = 0;
+  }
+
   buildStatic(world: World): void {
     const d = this.dummy;
     world.rocks.forEach((r, i) => {

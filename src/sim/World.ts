@@ -607,12 +607,18 @@ export class World {
         }
         break;
       }
-      case 'idle':
+      case 'idle': {
+        let engaged = false;
         if (u.damage > 0) {
           const t = this.acquireTarget(u);
-          if (t) this.engage(u, { kind: 'unit', id: t.id, x: t.x, z: t.z }, dt);
+          if (t) {
+            this.engage(u, { kind: 'unit', id: t.id, x: t.x, z: t.z }, dt);
+            engaged = true;
+          }
         }
+        if (!engaged) this.patrolDrone(u);
         break;
+      }
     }
   }
 
@@ -832,6 +838,31 @@ export class World {
     }
   }
 
+  /** Рой Коалиции: свободный дрон сам уходит патрулировать кольцо вокруг штаба. */
+  private patrolDrone(u: Unit): void {
+    if (u.kind !== 'drone' || u.selected || this.factions[u.team] !== 'coalition') return;
+    if (u.cooldown > 0) return;
+    const hq = this.buildings.find((b) => b.team === u.team && b.kind === 'hq' && b.alive);
+    if (!hq) return;
+    u.cooldown = 7;
+    const ring = 26 + (u.id % 3) * 8;
+    const a = u.id * 1.37 + Math.floor(this.time / 9) * 2.1;
+    u.tx = hq.x + Math.cos(a) * ring;
+    u.tz = hq.z + Math.sin(a) * ring;
+    u.flow = null;
+    u.state = 'move';
+    u.targetUnitId = -1;
+    u.targetBuildingId = -1;
+  }
+
+  private swarmCount(u: Unit): number {
+    let n = 0;
+    for (const o of this.units) {
+      if (o.alive && o.team === u.team && o.kind === 'drone' && dist(o.x, o.z, u.x, u.z) <= 12) n++;
+    }
+    return n;
+  }
+
   canGarrison(kind: UnitKind): boolean {
     return kind === 'rifleman' || kind === 'stalker' || kind === 'saboteur' || kind === 'hacker' || kind === 'marker';
   }
@@ -897,12 +928,125 @@ export class World {
       const team = t.owner as Team;
       const target = this.nearestEnemyUnit(team, t.x, t.z, TOWER_RANGE);
       if (!target) continue;
-      t.cooldown = 0.9;
+      t.cooldown = 1.0;
       const src = this.unitMap.get(t.occupants[0]);
-      const dmg = 8 + t.occupants.length * 5; // чем полнее гарнизон, тем тяжелее огонь
+      const dmg = 6 + t.occupants.length * 3; // чем полнее гарнизон, тем тяжелее огонь
       this.fireProjectile(team, t.x, 5.2, t.z, target.id, -1, 95, dmg, src?.kind, t.occupants[0]);
       this.events.onShoot?.(t.x, t.z);
     }
+  }
+
+  /** Полный снапшот мира для сохранения миссии (FlowField и снаряды не хранятся — пересчитаются). */
+  serialize(): unknown {
+    return {
+      time: this.time,
+      credits: [...this.credits],
+      factions: [...this.factions],
+      difficulty: this.difficulty,
+      enemyCreditMul: this.enemyCreditMul,
+      enemyStartBonus: this.enemyStartBonus,
+      superCd: [...this.superCd],
+      stormCd: [...this.stormCd],
+      stormTimer: this.stormTimer,
+      stormTeam: this.stormTeam,
+      archontStage: this.archontStage,
+      nextArchontAt: this.nextArchontAt,
+      pendingStrikes: this.pendingStrikes.map((s) => ({ ...s })),
+      revealZones: this.revealZones.map((z) => ({ ...z })),
+      pendingArchont: [...this.pendingArchont],
+      fog: Array.from(this.fog),
+      rocks: this.rocks.map((r) => ({ ...r })),
+      nodes: this.nodes.map((n) => ({ ...n })),
+      mines: this.mines.map((m) => ({ ...m })),
+      towers: this.towers.map((t) => ({ ...t, occupants: [...t.occupants] })),
+      units: this.units.filter((u) => u.alive).map((u) => ({
+        id: u.id, kind: u.kind, team: u.team, x: u.x, z: u.z, angle: u.angle,
+        hp: u.hp, maxHp: u.maxHp, speed: u.speed, radius: u.radius, range: u.range,
+        damage: u.damage, fireRate: u.fireRate, projectileSpeed: u.projectileSpeed, sight: u.sight,
+        state: u.state === 'garrisoned' ? 'garrisoned' : u.state,
+        tx: u.tx, tz: u.tz, targetUnitId: u.targetUnitId, targetBuildingId: u.targetBuildingId,
+        nodeId: u.nodeId, homeId: u.homeId, cooldown: u.cooldown, carry: u.carry,
+        gatherTimer: u.gatherTimer, stealth: u.stealth, detected: u.detected, mineCd: u.mineCd,
+        markedUntil: u.markedUntil, garrisonId: u.garrisonId, kills: u.kills, rank: u.rank,
+        holdPosition: u.holdPosition,
+      })),
+      buildings: this.buildings.filter((b) => b.alive).map((b) => ({
+        id: b.id, kind: b.kind, team: b.team, cx: b.cx, cz: b.cz, w: b.w, h: b.h, x: b.x, z: b.z,
+        hp: b.hp, maxHp: b.maxHp, underConstruction: b.underConstruction, buildTimer: b.buildTimer,
+        queue: [...b.queue], markedUntil: b.markedUntil, onlineUntil: b.onlineUntil,
+        queueTimer: b.queueTimer, cooldown: b.cooldown, angle: b.angle,
+      })),
+    };
+  }
+
+  deserialize(data: ReturnType<World['serialize']>): void {
+    const d = data as {
+      time: number; credits: number[]; factions: FactionId[]; difficulty: Difficulty;
+      enemyCreditMul: number; enemyStartBonus: number; superCd: number[]; stormCd: number[];
+      stormTimer: number; stormTeam: Team; archontStage: number; nextArchontAt: number;
+      pendingStrikes: { x: number; z: number; timer: number; team: Team }[];
+      revealZones: { x: number; z: number; r: number; until: number }[];
+      pendingArchont: string[]; fog: number[];
+      rocks: { x: number; z: number; s: number; r: number }[];
+      nodes: ResourceNode[]; mines: Mine[]; towers: WatchTower[];
+      units: Record<string, unknown>[]; buildings: Record<string, unknown>[];
+    };
+    this.grid = new Grid();
+    this.rocks = d.rocks.map((r) => ({ ...r }));
+    for (const r of this.rocks) {
+      const c = this.grid.worldToCell(r.x, r.z);
+      this.grid.setBlocked(c.cx, c.cz, true);
+    }
+    this.buildings = d.buildings.map((raw) => {
+      const b = raw as unknown as Building;
+      const copy: Building = { ...b, queue: [...b.queue], selected: false, alive: true };
+      for (let i = 0; i < copy.w; i++)
+        for (let j = 0; j < copy.h; j++) this.grid.setBlocked(copy.cx + i, copy.cz + j, true);
+      return copy;
+    });
+    this.buildingMap = new Map(this.buildings.map((b) => [b.id, b]));
+    this.units = d.units.map((raw) => {
+      const u = raw as unknown as Unit;
+      const copy: Unit = {
+        ...u, selected: false, alive: true, flow: null, flowTx: u.tx, flowTz: u.tz,
+      };
+      return copy;
+    });
+    this.unitMap = new Map(this.units.map((u) => [u.id, u]));
+    this.nodes = d.nodes.map((n) => ({ ...n }));
+    this.mines = d.mines.map((m) => ({ ...m }));
+    const aliveIds = new Set(this.units.map((u) => u.id));
+    this.towers = d.towers.map((t) => ({
+      ...t,
+      occupants: t.occupants.filter((id) => aliveIds.has(id)),
+    }));
+    this.projectiles = [];
+    this.time = d.time;
+    this.credits = [...d.credits];
+    this.factions = [...d.factions];
+    this.difficulty = d.difficulty;
+    this.enemyCreditMul = d.enemyCreditMul;
+    this.enemyStartBonus = d.enemyStartBonus;
+    this.superCd = [...d.superCd];
+    this.stormCd = [...d.stormCd];
+    this.stormTimer = d.stormTimer;
+    this.stormTeam = d.stormTeam;
+    this.archontStage = d.archontStage;
+    this.nextArchontAt = d.nextArchontAt;
+    this.pendingStrikes = d.pendingStrikes.map((s) => ({ ...s }));
+    this.revealZones = d.revealZones.map((z) => ({ ...z }));
+    this.pendingArchont = [...d.pendingArchont];
+    if (d.fog.length === this.fog.length) this.fog.set(d.fog);
+    this.fogVersion++;
+    this.cleanupTimer = 0;
+    this.fogTimer = 99; // туман пересчитается на первом же тике
+    let maxId = 0;
+    for (const u of this.units) maxId = Math.max(maxId, u.id);
+    for (const b of this.buildings) maxId = Math.max(maxId, b.id);
+    for (const n of this.nodes) maxId = Math.max(maxId, n.id);
+    for (const m of this.mines) maxId = Math.max(maxId, m.id);
+    for (const t of this.towers) maxId = Math.max(maxId, t.id);
+    if (maxId >= nextId) nextId = maxId + 1;
   }
 
   damageMulFor(u: Unit): number {
@@ -922,6 +1066,8 @@ export class World {
   shotDamage(u: Unit, targetAir: boolean): number {
     let dmg = u.damage * this.damageMulFor(u);
     if (UNIT_DEFS[u.kind].antiAir && !targetAir) dmg *= 0.25;
+    // Рой: три и больше дрона Коалиции рядом — скоординированный огонь +30%
+    if (u.kind === 'drone' && this.factions[u.team] === 'coalition' && this.swarmCount(u) >= 3) dmg *= 1.3;
     return dmg;
   }
 

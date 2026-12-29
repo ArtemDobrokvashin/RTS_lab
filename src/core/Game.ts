@@ -380,6 +380,118 @@ export class Game {
     this.audio.alarm();
   }
 
+  private static SAVE_KEY = 'dyhanie-save-v1';
+
+  hasSave(): boolean {
+    try {
+      return !!localStorage.getItem(Game.SAVE_KEY);
+    } catch {
+      return false;
+    }
+  }
+
+  saveGame(): void {
+    if (!this.started || this.over) {
+      this.hud.log('Сохранять можно только во время идущей миссии.', 'warn');
+      return;
+    }
+    try {
+      const data = {
+        v: 1,
+        missionId: this.missionId,
+        factionId: this.factionId,
+        difficulty: this.difficulty,
+        holdProgress: this.holdProgress,
+        holdHalfFired: this.holdHalfFired,
+        surviveT: this.surviveT,
+        waveCount: this.waveCount,
+        nextWaveAt: this.nextWaveAt,
+        escortId: this.escortId,
+        world: this.world.serialize(),
+      };
+      localStorage.setItem(Game.SAVE_KEY, JSON.stringify(data));
+      this.hud.log('Миссия сохранена. Загрузка вернёт вас в этот момент — даже после перезагрузки страницы.', 'info');
+      this.audio.radio();
+    } catch {
+      this.hud.log('Не удалось сохранить (хранилище переполнено?).', 'warn');
+    }
+  }
+
+  loadGame(): void {
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(Game.SAVE_KEY);
+    } catch {
+      raw = null;
+    }
+    if (!raw) {
+      this.hud.log('Сохранения нет. Сначала сохраните идущую миссию.', 'warn');
+      return;
+    }
+    try {
+      const data = JSON.parse(raw) as {
+        v: number; missionId: string; factionId: FactionId; difficulty: Difficulty;
+        holdProgress: number; holdHalfFired: boolean; surviveT: number; waveCount: number;
+        nextWaveAt: number; escortId: number; world: ReturnType<World['serialize']>;
+      };
+      if (data.v !== 1 || !data.world) throw new Error('bad save');
+      this.missionId = data.missionId;
+      this.mission = getMission(this.missionId);
+      this.factionId = data.factionId;
+      this.difficulty = data.difficulty ?? 1;
+      this.world.deserialize(data.world);
+      this.progress.faction = this.factionId;
+      this.progress.difficulty = this.difficulty;
+      saveProgress(this.progress);
+      this.ai = new AIController(this.world, TEAM_ENEMY);
+      this.renderer.resetDynamic();
+      this.renderer.buildStatic(this.world);
+      this.holdProgress = data.holdProgress ?? 0;
+      this.holdHalfFired = data.holdHalfFired ?? false;
+      this.surviveT = data.surviveT ?? 0;
+      this.waveCount = data.waveCount ?? 0;
+      this.nextWaveAt = data.nextWaveAt ?? 20;
+      this.escortId = data.escortId ?? -1;
+      this.relayPositions = [];
+      if (this.mission.winKind === 'destroyRelays') {
+        this.relayPositions = this.world.buildings
+          .filter((b) => b.team === TEAM_ENEMY && b.kind === 'uplink')
+          .map((b) => ({ x: b.x, z: b.z }));
+      }
+      if (this.mission.winKind === 'holdNodes') this.setupShrines();
+      this.started = true;
+      this.over = false;
+      this.accum = 0;
+      this.buildMode = null;
+      this.superMode = false;
+      this.attackMode = false;
+      this.clearSelection();
+      this.hud.hideBriefing();
+      this.hud.hideEnd();
+      this.hud.setObjective(this.mission.objective);
+      this.hud.log('Сохранение загружено. Война продолжается с того же места.', 'radio');
+      this.audio.radio();
+    } catch {
+      this.hud.log('Сохранение повреждено — начните миссию с брифинга.', 'warn');
+    }
+  }
+
+  private setupShrines(): void {
+    const spots: [number, number][] = [[0, 0], [24, -18], [-24, 18]];
+    this.shrines = spots.map(([x, z]) => {
+      let best = this.world.nodes[0];
+      let bd = Infinity;
+      for (const n of this.world.nodes) {
+        const d = (n.x - x) ** 2 + (n.z - z) ** 2;
+        if (d < bd) {
+          bd = d;
+          best = n;
+        }
+      }
+      return best;
+    });
+  }
+
   private begin(): void {
     this.mission = getMission(this.missionId);
     this.world.factions[TEAM_PLAYER] = this.factionId;
@@ -401,21 +513,11 @@ export class Game {
         if (b) this.relayPositions.push({ x: b.x, z: b.z });
       }
     }
-    if (this.mission.winKind === 'holdNodes') {
-      const spots: [number, number][] = [[0, 0], [24, -18], [-24, 18]];
-      this.shrines = spots.map(([x, z]) => {
-        let best = this.world.nodes[0];
-        let bd = Infinity;
-        for (const n of this.world.nodes) {
-          const d = (n.x - x) ** 2 + (n.z - z) ** 2;
-          if (d < bd) {
-            bd = d;
-            best = n;
-          }
-        }
-        return best;
-      });
-    }
+    if (this.mission.winKind === 'holdNodes') this.setupShrines();
+    this.holdProgress = 0;
+    this.holdHalfFired = false;
+    this.escortId = -1;
+    this.relayPositions = [];
     if (this.mission.winKind === 'survive') {
       this.surviveT = 0;
       this.waveCount = 0;
