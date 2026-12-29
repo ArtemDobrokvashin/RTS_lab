@@ -1,4 +1,5 @@
-import { BUILDING_DEFS, BUILD_ORDER, UNIT_DEFS, FACTION_BUILDINGS } from '../config';
+import { BUILDING_DEFS, BUILD_ORDER, UNIT_DEFS, FACTION_BUILDINGS, DIFFICULTY, RANK_NAMES } from '../config';
+import type { Difficulty } from '../config';
 import type { FactionDef } from '../config';
 import type { World } from '../sim/World';
 import type { Game } from '../core/Game';
@@ -23,6 +24,8 @@ interface BriefingOpts {
   factionId: FactionId;
   onSelectMission: (id: string) => void;
   onSelectFaction: (id: FactionId) => void;
+  difficulty: Difficulty;
+  onSelectDifficulty: (d: Difficulty) => void;
   onStart: () => void;
 }
 
@@ -141,6 +144,22 @@ export class HUD {
       });
       mBox.appendChild(b);
     }
+
+    const dBox = el('brief-difficulty');
+    dBox.innerHTML = '';
+    (Object.keys(DIFFICULTY) as unknown as Difficulty[]).forEach((d) => {
+      const def = DIFFICULTY[d];
+      const b = document.createElement('button');
+      b.textContent = def.name;
+      b.title = def.desc;
+      b.classList.toggle('active', d === o.difficulty);
+      b.addEventListener('click', () => {
+        o.onSelectDifficulty(d);
+        o.difficulty = d;
+        this.renderBriefing();
+      });
+      dBox.appendChild(b);
+    });
 
     const fBox = el('brief-factions');
     fBox.innerHTML = '';
@@ -314,16 +333,24 @@ export class HUD {
       const map = new Map<UnitKind, number>();
       let hp = 0;
       let maxHp = 0;
+      let bestRank = 0;
+      let kills = 0;
       for (const u of units) {
         map.set(u.kind, (map.get(u.kind) ?? 0) + 1);
         hp += u.hp;
         maxHp += u.maxHp;
+        if (u.rank > bestRank) bestRank = u.rank;
+        kills += u.kills;
       }
+      const rankLine =
+        bestRank > 0
+          ? `<br><span style="color:#ffd979">${'★'.repeat(bestRank)} ${RANK_NAMES[bestRank]} · убийств в отряде: ${kills}</span>`
+          : '';
       const parts: string[] = [];
       for (const [k, v] of map) parts.push(`${UNIT_DEFS[k].name} × ${v}`);
       this.selTitleEl.textContent = `Отряд: ${units.length}`;
       this.selBodyEl.innerHTML =
-        `${parts.join(' · ')}<br><span class="hp">Прочность: ${Math.round((hp / Math.max(1, maxHp)) * 100)}%</span>`;
+        `${parts.join(' · ')}${rankLine}<br><span class="hp">Прочность: ${Math.round((hp / Math.max(1, maxHp)) * 100)}%</span>`;
 
       const stop = document.createElement('button');
       stop.className = 'cmd';

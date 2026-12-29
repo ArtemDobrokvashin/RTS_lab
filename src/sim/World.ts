@@ -5,7 +5,9 @@ import {
   UNIT_DEFS, BUILDING_DEFS, ECON, TEAM_PLAYER, TEAM_ENEMY, MAX_UNITS, MAX_PROJECTILES,
   CELL, HALF_W, HALF_H, GRID_W, GRID_H, SUPER, SUPER_STORM, DETECT_RADIUS,
   FACTIONS, FACTION_UNITS, FACTION_BUILDINGS,
+  RANK_NAMES, RANK_DMG_MUL, RANK_HP_BONUS, rankForKills,
 } from '../config';
+import type { Difficulty } from '../config';
 import type { Unit, Building, ResourceNode, Projectile, UnitKind, BuildingKind, Team, FactionId, Mine } from '../types';
 import { isActive } from '../types';
 
@@ -58,6 +60,17 @@ export class World {
   stormTimer = 0; // сколько секунд ещё бушует буря
   stormTeam: Team = TEAM_PLAYER; // команда, поднявшая бурю (враг замедлен)
 
+  // Сложность ИИ (ставит Game из прогресса перед setup)
+  difficulty: Difficulty = 1;
+  enemyCreditMul = 1;
+  enemyStartBonus = 0;
+
+  // События Архонта: зоны «видения» сквозь туман + очередь реплик для Game
+  revealZones: { x: number; z: number; r: number; until: number }[] = [];
+  pendingArchont: string[] = [];
+  private archontStage = 0;
+  private nextArchontAt = 100;
+
   // ── Спавн ────────────────────────────────────────────────────────────
   spawnUnit(kind: UnitKind, team: Team, x: number, z: number): Unit {
     const def = UNIT_DEFS[kind];
@@ -69,6 +82,7 @@ export class World {
       state: 'idle', flow: null, flowTx: x, flowTz: z, tx: x, tz: z,
       targetUnitId: -1, targetBuildingId: -1, nodeId: -1, homeId: -1,
       cooldown: 0, carry: 0, gatherTimer: 0, selected: false, alive: true, holdPosition: false,
+      kills: 0, rank: 0,
       stealth: def.stealth ?? false, detected: false, mineCd: 0, markedUntil: 0,
     };
     this.units.push(u);
@@ -182,6 +196,10 @@ export class World {
   // ── Обновление ──────────────────────────────────────────────────────
   update(dt: number): void {
     this.time += dt;
+    if (this.time >= this.nextArchontAt) {
+      this.fireArchontEvent();
+      this.nextArchontAt = this.time + 180;
+    }
     this.recomputePower();
     this.rebuildHash();
 
@@ -228,6 +246,11 @@ export class World {
     for (const u of this.units) if (u.alive && u.team === TEAM_PLAYER) stamp(u.x, u.z, u.sight);
     for (const b of this.buildings) {
       if (b.alive && b.team === TEAM_PLAYER) stamp(b.x, b.z, BUILDING_DEFS[b.kind].sight ?? 15);
+    }
+    // «Видение» Архонта: выбранные зоны видны сквозь туман, пока действует таймер
+    for (const rz of this.revealZones) if (this.time < rz.until) stamp(rz.x, rz.z, rz.r);
+    if (this.revealZones.some((rz) => this.time >= rz.until)) {
+      this.revealZones = this.revealZones.filter((rz) => this.time < rz.until);
     }
     // Обнаружение стелса: «Тень» видна, только если враг рядом
     const scratch = this.scratch;
@@ -565,7 +588,7 @@ export class World {
         const rdx = Math.max(0, Math.abs(u.x - h.x) - (h.w * CELL) / 2);
         const rdz = Math.max(0, Math.abs(u.z - h.z) - (h.h * CELL) / 2);
         if (Math.hypot(rdx, rdz) < 2.0) {
-          this.credits[u.team] += u.carry;
+          this.credits[u.team] += u.carry * (u.team === TEAM_ENEMY ? this.enemyCreditMul : 1);
           this.events.onDeliver?.(u.carry);
           u.carry = 0;
           this.startHarvest(u);
@@ -719,8 +742,9 @@ export class World {
       if (u.cooldown <= 0 && u.damage > 0) {
         const stormSlow = this.stormTimer > 0 && u.team !== this.stormTeam ? 1.8 : 1;
         u.cooldown = (1 / u.fireRate) * stormSlow;
-        if (t.kind === 'unit') this.fireProjectile(u.team, u.x, 1.2, u.z, t.id, -1, u.projectileSpeed, u.damage, u.kind);
-        else this.fireProjectile(u.team, u.x, 1.2, u.z, -1, t.id, u.projectileSpeed, u.damage, u.kind);
+        const dmg = u.damage * this.damageMulFor(u);
+        if (t.kind === 'unit') this.fireProjectile(u.team, u.x, 1.2, u.z, t.id, -1, u.projectileSpeed, dmg, u.kind, u.id);
+        else this.fireProjectile(u.team, u.x, 1.2, u.z, -1, t.id, u.projectileSpeed, dmg, u.kind, u.id);
         this.events.onShoot?.(u.x, u.z);
       }
     } else {
@@ -733,11 +757,11 @@ export class World {
   fireProjectile(
     team: Team, x: number, y: number, z: number,
     targetUnitId: number, targetBuildingId: number,
-    speed: number, damage: number, srcKind?: UnitKind,
+    speed: number, damage: number, srcKind?: UnitKind, srcId?: number,
   ): void {
     if (this.projectiles.length >= MAX_PROJECTILES) return;
     this.projectiles.push({
-      id: nextId++, x, y, z, targetUnitId, targetBuildingId, speed, damage, team, alive: true, srcKind,
+      id: nextId++, x, y, z, targetUnitId, targetBuildingId, speed, damage, team, alive: true, srcKind, srcId,
     });
   }
 
@@ -769,10 +793,10 @@ export class World {
       const d = Math.hypot(dx, dy, dz);
       const step = p.speed * dt;
       if (d <= step + 0.4) {
-        if (p.targetUnitId >= 0) this.damageUnit(p.targetUnitId, p.damage);
+        if (p.targetUnitId >= 0) this.damageUnit(p.targetUnitId, p.damage, p.srcId);
         else {
           const mult = p.srcKind ? (UNIT_DEFS[p.srcKind].antiBuilding ?? 1) : 1;
-          this.damageBuilding(p.targetBuildingId, p.damage * mult);
+          this.damageBuilding(p.targetBuildingId, p.damage * mult, p.srcId);
         }
         p.alive = false;
         this.events.onHit?.(tx, ty, tz);
@@ -784,7 +808,50 @@ export class World {
     }
   }
 
-  damageUnit(id: number, dmg: number): void {
+  damageMulFor(u: Unit): number {
+    return RANK_DMG_MUL[u.rank] ?? 1;
+  }
+
+  /** Засчитать убийство стрелявшему: повышение ранга даёт +HP и +урон. */
+  awardKill(id: number): void {
+    const a = this.unitMap.get(id);
+    if (!a || !a.alive) return;
+    a.kills++;
+    const nr = rankForKills(a.kills);
+    if (nr > a.rank) {
+      a.rank = nr;
+      const add = Math.round(a.maxHp * RANK_HP_BONUS);
+      a.maxHp += add;
+      a.hp += add;
+      this.events.onEvent?.(`${UNIT_DEFS[a.kind].name}: звание «${RANK_NAMES[a.rank]}»!`, 'info');
+    }
+  }
+
+  /** Событие Архонта: echo (дары), surge (буря), reveal (видение), blackout (отключение). */
+  fireArchontEvent(kind?: string): void {
+    const kinds = ['echo', 'surge', 'reveal', 'blackout'];
+    const k = kind ?? kinds[this.archontStage % kinds.length];
+    this.archontStage++;
+    if (k === 'echo') {
+      this.credits[TEAM_PLAYER] += 700;
+      this.credits[TEAM_ENEMY] += 400;
+    } else if (k === 'surge') {
+      this.stormTimer = Math.max(this.stormTimer, 12);
+      this.stormTeam = Math.random() < 0.5 ? TEAM_PLAYER : TEAM_ENEMY;
+    } else if (k === 'reveal') {
+      const hq = this.buildings.find((b) => b.team === TEAM_ENEMY && b.kind === 'hq' && b.alive);
+      if (hq) this.revealZones.push({ x: hq.x, z: hq.z, r: 42, until: this.time + 20 });
+    } else if (k === 'blackout') {
+      const cands = this.buildings.filter((b) => b.team === TEAM_ENEMY && b.alive && b.kind !== 'hq');
+      if (cands.length > 0) {
+        const b = cands[Math.floor(Math.random() * cands.length)];
+        b.onlineUntil = Math.max(b.onlineUntil, this.time + 30);
+      }
+    }
+    this.pendingArchont.push(k);
+  }
+
+  damageUnit(id: number, dmg: number, killerId = -1): void {
     const u = this.unitMap.get(id);
     if (!u || !u.alive) return;
     if (this.time < u.markedUntil) dmg *= 1.5; // цель подсвечена наводчиком
@@ -794,12 +861,13 @@ export class World {
     if (u.hp <= 0) {
       u.alive = false;
       this.unitMap.delete(id);
+      if (killerId >= 0) this.awardKill(killerId);
       this.events.onDeath?.(u.x, 1, u.z, u.kind !== 'rifleman');
       if (u.kind === 'bug') this.explodeBug(u);
     }
   }
 
-  damageBuilding(id: number, dmg: number): void {
+  damageBuilding(id: number, dmg: number, killerId = -1): void {
     const b = this.buildingMap.get(id);
     if (!b || !b.alive) return;
     if (this.time < b.markedUntil) dmg *= 1.5; // цель подсвечена наводчиком
@@ -807,6 +875,7 @@ export class World {
     if (b.hp <= 0) {
       this.events.onDeath?.(b.x, 2, b.z, true);
       this.destroyBuilding(b);
+      if (killerId >= 0) this.awardKill(killerId);
     }
   }
 
@@ -963,6 +1032,11 @@ export class World {
     for (const team of [TEAM_PLAYER, TEAM_ENEMY] as Team[]) {
       this.credits[team] += FACTIONS[this.factions[team]].startBonus ?? 0;
     }
+    this.credits[TEAM_ENEMY] = Math.max(0, this.credits[TEAM_ENEMY] + this.enemyStartBonus);
+    this.archontStage = 0;
+    this.nextArchontAt = this.time + 100;
+    this.pendingArchont = [];
+    this.revealZones = [];
     const nodeSpots: [number, number][] = [
       [-70, 70], [-58, 92], [-84, 58],
       [70, -70], [58, -92], [84, -58],

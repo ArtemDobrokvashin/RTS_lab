@@ -274,3 +274,45 @@ export const FACTION_BUILDINGS: Partial<Record<BuildingKind, FactionId>> = {
   totem: 'storm',
   trench: 'coalition',
 };
+
+// ── Сложность ИИ ────────────────────────────────────────────────────────
+export type Difficulty = 0 | 1 | 2;
+
+export interface DifficultyDef {
+  name: string;
+  desc: string;
+  creditMul: number; // множитель добычи Светоча врага
+  startBonus: number; // стартовый запас врага
+  reaction: number; // множитель интервала решений ИИ (>1 — медленнее)
+  waveMul: number; // размер волн в survive-миссиях
+  waveSize: number; // порог армии для волны наступления
+}
+
+export const DIFFICULTY: Record<Difficulty, DifficultyDef> = {
+  0: {
+    name: 'Лёгкий',
+    desc: 'Враг беднее и медленнее. Для первого знакомства с пустыней.',
+    creditMul: 0.7, startBonus: -300, reaction: 1.8, waveMul: 0.6, waveSize: 14,
+  },
+  1: {
+    name: 'Нормальный',
+    desc: 'Честная война без поддавков и без милосердия.',
+    creditMul: 1, startBonus: 0, reaction: 1, waveMul: 1, waveSize: 10,
+  },
+  2: {
+    name: 'Сложный',
+    desc: 'Враг богаче, быстрее и злее. Архонт одобряет.',
+    creditMul: 1.35, startBonus: 600, reaction: 0.5, waveMul: 1.4, waveSize: 7,
+  },
+};
+
+// ── Ветеранство юнитов ──────────────────────────────────────────────────
+export const RANK_NAMES = ['Новобранец', 'Ветеран', 'Элита'];
+export const RANK_DMG_MUL = [1, 1.15, 1.3];
+export const RANK_HP_BONUS = 0.15; // +15% макс. HP за каждое повышение
+
+export function rankForKills(kills: number): number {
+  if (kills >= 8) return 2;
+  if (kills >= 3) return 1;
+  return 0;
+}

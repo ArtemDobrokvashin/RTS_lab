@@ -422,6 +422,8 @@ export class Renderer {
       if (u.kind === 'harvester') teamCol.lerp(new THREE.Color(0xffd979), 0.45);
       if (u.kind === 'drone') teamCol.lerp(new THREE.Color(0xffffff), 0.35);
       if (u.stealth && !u.detected) teamCol.lerp(new THREE.Color(0x0d2016), 0.6);
+      if (u.rank === 2) teamCol.lerp(new THREE.Color(0xffd979), 0.45);
+      else if (u.rank === 1) teamCol.lerp(new THREE.Color(0xffd979), 0.22);
       rec.mesh.setColorAt(rec.slot, teamCol);
       rec.mesh.instanceMatrix.needsUpdate = true;
       if (rec.mesh.instanceColor) rec.mesh.instanceColor.needsUpdate = true;

@@ -1,9 +1,12 @@
 // Прогресс кампании: пройденные миссии и выбранная фракция.
 // localStorage в браузере; в Node-тестах подставляется фейковое хранилище.
 
+import type { Difficulty } from '../config';
+
 export interface Progress {
   done: string[];
   faction: string | null;
+  difficulty: Difficulty;
 }
 
 export interface StorageLike {
@@ -22,17 +25,18 @@ function defaultStorage(): StorageLike | null {
 }
 
 export function loadProgress(storage: StorageLike | null = defaultStorage()): Progress {
-  if (!storage) return { done: [], faction: null };
+  if (!storage) return { done: [], faction: null, difficulty: 1 };
   try {
     const raw = storage.getItem(KEY);
-    if (!raw) return { done: [], faction: null };
+    if (!raw) return { done: [], faction: null, difficulty: 1 };
     const p = JSON.parse(raw) as Partial<Progress>;
     return {
       done: Array.isArray(p.done) ? p.done.filter((x) => typeof x === 'string') : [],
       faction: typeof p.faction === 'string' ? p.faction : null,
+      difficulty: p.difficulty === 0 || p.difficulty === 2 ? p.difficulty : 1,
     };
   } catch {
-    return { done: [], faction: null };
+    return { done: [], faction: null, difficulty: 1 };
   }
 }
 
@@ -52,5 +56,5 @@ export function isMissionUnlocked(index: number, done: string[], order: string[]
 
 export function markDone(p: Progress, missionId: string): Progress {
   if (p.done.includes(missionId)) return p;
-  return { done: [...p.done, missionId], faction: p.faction };
+  return { ...p, done: [...p.done, missionId] };
 }

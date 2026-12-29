@@ -6,11 +6,12 @@ import { HUD } from '../ui/HUD';
 import { Audio } from '../audio/Audio';
 import { AIController } from '../ai/AIController';
 import { Minimap } from './Minimap';
-import { MISSIONS, getMission, CAMPAIGN_ORDER, sabotageRemaining } from '../story/missions';
+import { MISSIONS, getMission, CAMPAIGN_ORDER, sabotageRemaining, ARCHONT_LINES, epilogueFor } from '../story/missions';
 import { loadProgress, saveProgress, markDone, isMissionUnlocked } from '../story/progress';
 import type { Progress } from '../story/progress';
 import type { MissionDef } from '../story/missions';
-import { SIM_DT, TEAM_PLAYER, TEAM_ENEMY, BUILDING_DEFS, BUILD_ORDER, FACTIONS, FACTION_BUILDINGS } from '../config';
+import { SIM_DT, TEAM_PLAYER, TEAM_ENEMY, BUILDING_DEFS, BUILD_ORDER, FACTIONS, FACTION_BUILDINGS, DIFFICULTY } from '../config';
+import type { Difficulty } from '../config';
 import type { Building, BuildingKind, FactionId, ResourceNode, Unit, UnitKind } from '../types';
 
 export class Game {
@@ -27,8 +28,8 @@ export class Game {
   superMode = false;
   started = false; // брифинг показан — симуляция ждёт кнопку «В бой»
   mission: MissionDef = MISSIONS[0];
-  missionId = 'm1_forpost';
-  progress: Progress = { done: [], faction: null };
+  missionId = 'h1_forpost';
+  progress: Progress = { done: [], faction: null, difficulty: 1 };
   factionId: FactionId = 'helios';
   private lastDt = 0;
   private holdProgress = 0;
@@ -40,6 +41,7 @@ export class Game {
   private waveCount = 0;
   private nextWaveAt = 20;
   private escortId = -1;
+  difficulty: Difficulty = 1;
 
   private accum = 0;
   private over = false;
@@ -90,6 +92,7 @@ export class Game {
 
     const prog = loadProgress();
     this.progress = prog;
+    this.difficulty = prog.difficulty ?? 1;
     if (prog.faction && FACTIONS[prog.faction as FactionId]) this.factionId = prog.faction as FactionId;
     const missionList = this.listForFaction(this.factionId);
     this.hud.showBriefing({
@@ -106,6 +109,13 @@ export class Game {
         const firstFree = list.find((m) => !m.locked) ?? list[0];
         this.missionId = firstFree.id;
         this.hud.refreshBriefing({ missions: list, missionId: this.missionId, factionId: id });
+      },
+      difficulty: this.difficulty,
+      onSelectDifficulty: (d) => {
+        this.difficulty = d;
+        this.progress.difficulty = d;
+        saveProgress(this.progress);
+        this.hud.refreshBriefing({ difficulty: d });
       },
       onStart: () => this.begin(),
     });
@@ -133,6 +143,13 @@ export class Game {
         steps++;
       }
       if (steps >= 6) this.accum = 0;
+
+      while (this.world.pendingArchont.length > 0) {
+        const k = this.world.pendingArchont.shift()!;
+        this.hud.log(ARCHONT_LINES[k] ?? k, 'radio');
+        this.audio.radio();
+        if (k === 'surge') this.audio.alarm();
+      }
 
       this.checkEnd();
     }
@@ -331,8 +348,9 @@ export class Game {
     if (!hq) return;
     this.waveCount++;
     const n = this.waveCount;
-    const rifles = Math.min(3 + n, 9);
-    const apcs = Math.min(Math.floor(n / 2), 3);
+    const wm = DIFFICULTY[this.difficulty].waveMul;
+    const rifles = Math.max(1, Math.round(Math.min(3 + n, 9) * wm));
+    const apcs = Math.max(0, Math.round(Math.min(Math.floor(n / 2), 3) * wm));
     const total = rifles + apcs;
     const baseA = Math.random() * Math.PI * 2;
     const drop = (kind: UnitKind, i: number): void => {
@@ -364,7 +382,12 @@ export class Game {
     // «Выбор»: Архонт обжился на трофейной технике ГЕЛИОСа — у врага орбита
     // Фракция врага — по миссии (в «Выборе» Архонт сидит на технике ГЕЛИОСа)
     this.world.factions[TEAM_ENEMY] = this.mission.enemyFaction ?? 'coalition';
+    const dd = DIFFICULTY[this.difficulty];
+    this.world.difficulty = this.difficulty;
+    this.world.enemyCreditMul = dd.creditMul;
+    this.world.enemyStartBonus = dd.startBonus;
     this.world.setup();
+    this.hud.log(`Сложность: ${dd.name}. ${dd.desc}`, 'info');
     this.renderer.buildStatic(this.world);
     if (this.mission.winKind === 'destroyRelays') {
       for (const [x, z] of [[0, -58], [0, 58]] as [number, number][]) {
@@ -579,13 +602,13 @@ export class Game {
   private endGame(win: boolean): void {
     if (this.over) return;
     this.over = true;
+    let text = win ? this.mission.winText : this.mission.loseText;
     if (win) {
       this.progress = markDone(this.progress, this.mission.id);
       saveProgress(this.progress);
+      const epi = epilogueFor(this.progress.done, this.factionId);
+      if (epi) text = `${text}\n\n${epi}`;
     }
-    this.hud.showOverlay(
-      win,
-      win ? this.mission.winText : this.mission.loseText,
-    );
+    this.hud.showOverlay(win, text);
   }
 }

@@ -1,5 +1,5 @@
 import { World } from '../sim/World';
-import { UNIT_DEFS, BUILDING_DEFS } from '../config';
+import { UNIT_DEFS, BUILDING_DEFS, DIFFICULTY } from '../config';
 import type { BuildingKind, Team } from '../types';
 import { isActive } from '../types';
 import { dist } from '../util';
@@ -115,7 +115,7 @@ export class AIController {
     this.waveTimer -= dt;
     this.decideTimer -= dt;
     if (this.decideTimer <= 0) {
-      this.decideTimer = 3;
+      this.decideTimer = 3 * DIFFICULTY[this.world.difficulty].reaction;
       const invaders = enemies.filter((e) => dist(e.x, e.z, baseX, baseZ) < 48);
 
       // Строительство: Теневая ячейка и окопы — по таймерам и при запасе Светоча
@@ -205,9 +205,9 @@ export class AIController {
         const f = factories[0];
         if (f && f.queue.length < 1) this.world.queueUnit(f, 'arty');
         this.state = 'train';
-      } else if (army.length >= 10 && this.waveTimer <= 0) {
+      } else if (army.length >= DIFFICULTY[this.world.difficulty].waveSize && this.waveTimer <= 0) {
         this.state = 'attack';
-        this.waveTimer = 45;
+        this.waveTimer = 45 * DIFFICULTY[this.world.difficulty].reaction;
       } else {
         this.state = 'train';
       }

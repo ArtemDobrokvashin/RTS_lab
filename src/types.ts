@@ -47,6 +47,8 @@ export interface Unit {
   cooldown: number;
   carry: number;
   gatherTimer: number;
+  kills: number; // убийства для ветеранства
+  rank: number; // 0 новобранец, 1 ветеран, 2 элита
   stealth: boolean; // «Тень»: невидима, пока враг не подойдёт вплотную
   detected: boolean; // стелс обнаружен ближайшим врагом (обновляет туман войны)
   mineCd: number; // перезарядка постановки мин (минёр)
@@ -100,6 +102,7 @@ export interface Projectile {
   team: Team;
   alive: boolean;
   srcKind?: UnitKind; // кто стрелял (анти-зданий множитель подрывника)
+  srcId?: number; // id стрелявшего юнита (ветеранство)
 }
 
 export interface Mine {
