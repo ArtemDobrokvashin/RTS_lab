@@ -4,7 +4,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   WORLD_W, WORLD_H, CELL, MAX_UNITS, MAX_PROJECTILES,
-  TEAM_COLORS, BUILDING_DEFS, ECON, GRID_W, GRID_H, SUPER,
+  TEAM_COLORS, BUILDING_DEFS, UNIT_DEFS, ECON, GRID_W, GRID_H, SUPER,
 } from '../config';
 import type { World } from '../sim/World';
 import type { Unit, Building, UnitKind, BuildingKind, Team, FactionId } from '../types';
@@ -13,6 +13,15 @@ import { rand } from '../util';
 
 const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65, drone: 1.7, arty: 0.55, minelayer: 0.5, stalker: 0.85, saboteur: 0.85, hacker: 0.9, marker: 0.7, bug: 1.5, mortar: 0.55, aegis: 0.6, gunship: 6.5, aa: 0.55 };
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+// Раскладка колёс по видам техники: сдвиг x, позиции z, радиус, высота центра
+const WHEEL_LAYOUTS: Partial<Record<UnitKind, { x: number; zs: number[]; r: number; y: number }>> = {
+  apc: { x: 1.02, zs: [-1.25, 0, 1.25], r: 0.44, y: -0.08 },
+  harvester: { x: 1.32, zs: [-1.3, 1.3], r: 0.62, y: -0.05 },
+  arty: { x: 0.98, zs: [-1.3, 0, 1.3], r: 0.42, y: -0.1 },
+  minelayer: { x: 1.08, zs: [-1.25, 0, 1.25], r: 0.44, y: -0.08 },
+  mortar: { x: 0.9, zs: [-0.95, 0.95], r: 0.4, y: -0.12 },
+  aa: { x: 1.0, zs: [-1.15, 0, 1.15], r: 0.43, y: -0.09 },
+};
 
 // ── Процедурные текстуры: детализация поверхностей вместо плоского цвета ──
 function seededRand(seed: number): () => number {
@@ -46,7 +55,7 @@ function makeSandDetailTexture(): THREE.CanvasTexture {
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(42, 42);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -93,7 +102,7 @@ function makePanelTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(cv);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -123,7 +132,7 @@ function makeMetalTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(cv);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -166,14 +175,14 @@ function makeBuildingTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(cv);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = 4;
   return tex;
 }
 
 // Скруглённые боксы вместо острых примитивов: ребро ловит свет — модель читается объёмной
 function rbox(w: number, h: number, d: number): THREE.BufferGeometry {
   const r = Math.max(0.005, Math.min(0.09, Math.min(w, h, d) * 0.32));
-  return new RoundedBoxGeometry(w, h, d, 2, r);
+  return new RoundedBoxGeometry(w, h, d, 1, r);
 }
 
 // Цилиндры/сферы юнитов — минимум 14 сегментов: круглое выглядит круглым
@@ -291,6 +300,14 @@ export class Renderer {
   private texPanel!: THREE.CanvasTexture;
   private texMetal!: THREE.CanvasTexture;
   private texBuilding!: THREE.CanvasTexture;
+  private legMeshL!: THREE.InstancedMesh;
+  private legMeshR!: THREE.InstancedMesh;
+  private wheelMesh!: THREE.InstancedMesh;
+  private gait = new Map<number, number>();
+  private gaitAmp = new Map<number, number>();
+  private roll = new Map<number, number>();
+  private tmpM = new THREE.Matrix4();
+  private tmpM2 = new THREE.Matrix4();
   private apcTurretMesh!: THREE.InstancedMesh;
   private aaTurretMesh!: THREE.InstancedMesh;
   private rotorMesh!: THREE.InstancedMesh;
@@ -335,7 +352,7 @@ export class Renderer {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.12;
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -523,10 +540,6 @@ export class Renderer {
     const soldierParts = (o: { bulk?: number; hood?: boolean; tanks?: boolean; terminal?: boolean; heavy?: boolean } = {}): Part[] => {
       const b = o.bulk ?? 1;
       const parts: Part[] = [
-        part(rbox(0.2 * b, 0.55, 0.24), 1, [-0.16 * b, -0.58, 0.1], [-0.38, 0, 0.06]),
-        part(rbox(0.2 * b, 0.55, 0.24), 1, [0.16 * b, -0.58, -0.12], [0.3, 0, -0.06]),
-        part(rbox(0.22 * b, 0.12, 0.36), 1, [-0.16 * b, -0.82, 0.26]),
-        part(rbox(0.22 * b, 0.12, 0.36), 1, [0.16 * b, -0.8, -0.05]),
         part(rbox(0.58 * b, 0.6, 0.36), 0, [0, 0.02, 0], [0.08, 0, 0]),
         part(rbox(0.64 * b, 0.44, 0.44), 1, [0, 0.06, 0.02], [0.08, 0, 0]),
         part(new THREE.SphereGeometry(0.21, 10, 8), 0, [0, 0.52, 0.02]),
@@ -569,7 +582,6 @@ export class Renderer {
       part(rbox(1.7, 0.3, 0.9), 0, [0, 0.28, 1.4], [-0.45, 0, 0]),
       part(rbox(0.5, 0.35, 0.9), 0, [-1.02, 0.15, -0.9]),
       part(rbox(0.5, 0.35, 0.9), 0, [1.02, 0.15, -0.9]),
-      ...wheels(1.02, [-1.25, 0, 1.25], 0.44, -0.08),
     ]);
     const harvesterGeo = buildUnitGeo([
       part(rbox(2.5, 0.6, 3.5), 1, [0, -0.32, 0]),
@@ -579,7 +591,6 @@ export class Renderer {
       part(new THREE.CylinderGeometry(0.14, 0.18, 0.8, 8), 1, [-0.9, 0.95, -1.55]),
       part(rbox(2.0, 0.45, 1.3), 0, [0, 0.72, 0.95]),
       part(rbox(1.1, 0.5, 0.08), 1, [0, 0.75, 1.62], [-0.15, 0, 0]),
-      ...wheels(1.32, [-1.3, 1.3], 0.62, -0.05),
     ]);
     const artyGeo = buildUnitGeo([
       part(rbox(1.9, 0.55, 3.4), 1, [0, -0.3, 0]),
@@ -591,7 +602,6 @@ export class Renderer {
       part(new THREE.CylinderGeometry(0.17, 0.17, 0.9, 8), 0, [-0.45, 0.58, -1.35], [Math.PI / 2, 0, 0]),
       part(new THREE.CylinderGeometry(0.17, 0.17, 0.9, 8), 0, [0, 0.58, -1.35], [Math.PI / 2, 0, 0]),
       part(new THREE.CylinderGeometry(0.17, 0.17, 0.9, 8), 0, [0.45, 0.58, -1.35], [Math.PI / 2, 0, 0]),
-      ...wheels(0.98, [-1.3, 0, 1.3], 0.42, -0.1),
     ]);
     const minelayerGeo = buildUnitGeo([
       part(rbox(2.1, 0.6, 3.3), 1, [0, -0.3, 0]),
@@ -600,7 +610,6 @@ export class Renderer {
       part(rbox(2.0, 1.15, 0.28), 1, [0, 0.5, -1.75], [0.5, 0, 0]),
       ...[-0.66, -0.22, 0.22, 0.66].map((x) => part(new THREE.CylinderGeometry(0.24, 0.24, 0.16, 10), 0, [x, 0.68, -1.95], [Math.PI / 2 - 0.5, 0, 0])),
       part(rbox(2.0, 0.5, 0.5), 1, [0, -0.18, 1.85], [0.65, 0, 0]),
-      ...wheels(1.08, [-1.25, 0, 1.25], 0.44, -0.08),
     ]);
     const mortarGeo = buildUnitGeo([
       part(rbox(1.7, 0.55, 2.7), 1, [0, -0.3, 0]),
@@ -609,13 +618,11 @@ export class Renderer {
       part(rbox(1.1, 0.18, 1.1), 1, [0, 0.48, 0.35], [0.2, 0, 0]),
       part(rbox(0.55, 0.4, 0.9), 0, [-0.55, 0.52, -0.8]),
       part(rbox(0.55, 0.4, 0.9), 0, [0.55, 0.52, -0.8]),
-      ...wheels(0.9, [-0.95, 0.95], 0.4, -0.12),
     ]);
     const aaGeo2 = buildUnitGeo([
       part(rbox(1.95, 0.55, 3.0), 1, [0, -0.3, 0]),
       part(rbox(1.85, 0.6, 2.9), 0, [0, 0.12, 0]),
       part(new THREE.CylinderGeometry(0.04, 0.04, 0.8, 5), 1, [-0.7, 0.82, -1.1]),
-      ...wheels(1.0, [-1.15, 0, 1.15], 0.43, -0.09),
     ]);
     const gunshipGeo2 = buildUnitGeo([
       part(new THREE.CylinderGeometry(0.34, 0.58, 3.4, 10), 0, [0, 0, -0.2], [Math.PI / 2, 0, 0]),
@@ -859,9 +866,30 @@ export class Renderer {
     );
     this.rotorMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.rotorMesh.frustumCulled = false;
-    this.rotorMesh.castShadow = true;
     this.rotorMesh.count = 0;
     this.scene.add(this.rotorMesh);
+
+    // Ноги пехоты (origin в бедре) и колёса техники — отдельные анимируемые инстансы
+    const legGeo = buildUnitGeo([
+      part(rbox(0.21, 0.58, 0.25), 1, [0, -0.29, 0]),
+      part(rbox(0.23, 0.13, 0.38), 1, [0, -0.55, 0.07]),
+    ]);
+    const wheelGeo = buildUnitGeo([
+      part(new THREE.CylinderGeometry(1, 1, 1, 18), 1, [0, 0, 0], [0, 0, Math.PI / 2]),
+      part(new THREE.CylinderGeometry(0.45, 0.45, 1.08, 12), 0, [0, 0, 0], [0, 0, Math.PI / 2]),
+    ]);
+    const mkAnimMesh = (geo: THREE.BufferGeometry, cap: number): THREE.InstancedMesh => {
+      const mm = new THREE.InstancedMesh(geo, [unitMat, darkMat], cap);
+      mm.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mm.frustumCulled = false;
+      mm.castShadow = true;
+      mm.count = 0;
+      this.scene.add(mm);
+      return mm;
+    };
+    this.legMeshL = mkAnimMesh(legGeo, MAX_UNITS);
+    this.legMeshR = mkAnimMesh(legGeo, MAX_UNITS);
+    this.wheelMesh = mkAnimMesh(wheelGeo, MAX_UNITS * 6);
 
     // Ящики и ржавые бочки — следы лагерей (раскладка в buildStatic)
     this.crateMesh = new THREE.InstancedMesh(
@@ -1174,6 +1202,9 @@ export class Renderer {
     const towerSlot = new Map<number, number>();
     const aliveNow = new Set<number>();
     let rotorCount = 0;
+    let legCountL = 0;
+    let legCountR = 0;
+    let wheelCount = 0;
     for (const u of world.units) {
       if (!u.alive) continue;
       if (u.team !== 0 && world.fogAt(u.x, u.z) < 2) continue; // враг в тумане не виден
@@ -1185,6 +1216,12 @@ export class Renderer {
         rec = { mesh, slot };
         this.unitRendered.set(u.id, rec);
       }
+      const isFoot = u.kind === 'rifleman' || u.kind === 'stalker' || u.kind === 'saboteur' || u.kind === 'hacker';
+      const moving = u.state === 'move' || u.state === 'attackmove';
+      let bob = 0;
+      let sway = 0;
+      let legSin = 0;
+      let wheelRoll = 0;
       if (u.state === 'garrisoned') {
         // Жилец стоит на платформе башни, а не в её центре
         const tw = towerById.get(u.garrisonId);
@@ -1197,13 +1234,33 @@ export class Renderer {
           tw ? tw.z + Math.sin(a) * 1.15 : u.z,
         );
       } else {
-        const isFoot = u.kind === 'rifleman' || u.kind === 'stalker' || u.kind === 'saboteur' || u.kind === 'hacker';
-        const bob = isFoot && (u.state === 'move' || u.state === 'attackmove')
-          ? Math.abs(Math.sin(world.time * 9 + u.id * 1.7)) * 0.09
-          : 0;
+        if (isFoot || u.kind === 'bug') {
+          // Фаза ходьбы: скорость шага от скорости юнита, амплитуда плавно гаснет на месте
+          let ph = this.gait.get(u.id) ?? u.id * 1.37;
+          let amp = this.gaitAmp.get(u.id) ?? 0;
+          amp += ((moving ? 1 : 0) - amp) * Math.min(1, dt * 7);
+          if (moving) ph += dt * UNIT_DEFS[u.kind].speed * (isFoot ? 2.6 : 1.7);
+          this.gait.set(u.id, ph);
+          this.gaitAmp.set(u.id, amp);
+          const sw = Math.sin(ph) * amp;
+          if (isFoot) {
+            bob = Math.abs(sw) * 0.07;
+            legSin = sw;
+          }
+          sway = sw * (isFoot ? 0.045 : 0.08);
+        } else {
+          const lay = WHEEL_LAYOUTS[u.kind];
+          if (lay) {
+            let roll = this.roll.get(u.id) ?? 0;
+            if (moving) roll += dt * UNIT_DEFS[u.kind].speed / lay.r;
+            this.roll.set(u.id, roll);
+            wheelRoll = roll;
+            bob = moving ? Math.abs(Math.sin(roll * 2)) * 0.025 : 0;
+          }
+        }
         d.position.set(u.x, UNIT_Y[u.kind] + bob, u.z);
       }
-      d.rotation.set(0, u.angle, 0);
+      d.rotation.set(0, u.angle, sway);
       d.scale.set(1, 1, 1);
       d.updateMatrix();
       rec.mesh.setMatrixAt(rec.slot, d.matrix);
@@ -1243,6 +1300,48 @@ export class Renderer {
         d.updateMatrix();
         this.rotorMesh.setMatrixAt(rotorCount++, d.matrix);
       }
+      if (isFoot) {
+        // Ноги качаются от бедра в противофазе; у жильцов башен — статично (legSin = 0)
+        const bulk = u.kind === 'saboteur' ? 1.22 : 1;
+        const swL = legSin * 0.62;
+        this.tmpColor.set(TEAM_COLORS[u.team]);
+        for (let side = 0; side < 2; side++) {
+          const sgn = side === 0 ? -1 : 1;
+          this.tmpM.makeRotationY(u.angle);
+          this.tmpM.setPosition(d.position.x, d.position.y, d.position.z);
+          this.tmpM2.makeTranslation(sgn * 0.16 * bulk, -0.28, 0);
+          this.tmpM.multiply(this.tmpM2);
+          this.tmpM2.makeRotationX(sgn < 0 ? swL : -swL);
+          this.tmpM.multiply(this.tmpM2);
+          this.tmpM2.makeScale(bulk, 1, 1);
+          this.tmpM.multiply(this.tmpM2);
+          if (side === 0) {
+            this.legMeshL.setMatrixAt(legCountL, this.tmpM);
+            this.legMeshL.setColorAt(legCountL++, this.tmpColor);
+          } else {
+            this.legMeshR.setMatrixAt(legCountR, this.tmpM);
+            this.legMeshR.setColorAt(legCountR++, this.tmpColor);
+          }
+        }
+      }
+      const lay = WHEEL_LAYOUTS[u.kind];
+      if (lay && u.state !== 'garrisoned') {
+        this.tmpColor.set(TEAM_COLORS[u.team]);
+        for (const zz of lay.zs) {
+          for (const sx of [-1, 1]) {
+            this.tmpM.makeRotationY(u.angle);
+            this.tmpM.setPosition(u.x, UNIT_Y[u.kind] + bob, u.z);
+            this.tmpM2.makeTranslation(sx * lay.x, lay.y, zz);
+            this.tmpM.multiply(this.tmpM2);
+            this.tmpM2.makeRotationX(wheelRoll);
+            this.tmpM.multiply(this.tmpM2);
+            this.tmpM2.makeScale(0.3, lay.r, lay.r);
+            this.tmpM.multiply(this.tmpM2);
+            this.wheelMesh.setMatrixAt(wheelCount, this.tmpM);
+            this.wheelMesh.setColorAt(wheelCount++, this.tmpColor);
+          }
+        }
+      }
       rec.mesh.instanceMatrix.needsUpdate = true;
       if (rec.mesh.instanceColor) rec.mesh.instanceColor.needsUpdate = true;
     }
@@ -1258,6 +1357,9 @@ export class Renderer {
           this.aaTurretMesh.setMatrixAt(rec.slot, ZERO);
           this.aaTurretMesh.instanceMatrix.needsUpdate = true;
         }
+        this.gait.delete(id);
+        this.gaitAmp.delete(id);
+        this.roll.delete(id);
         this.unitRendered.delete(id);
       }
     }
@@ -1266,6 +1368,15 @@ export class Renderer {
     this.rotorShown = rotorCount;
     this.rotorMesh.count = rotorCount;
     this.rotorMesh.instanceMatrix.needsUpdate = true;
+    this.legMeshL.count = legCountL;
+    this.legMeshR.count = legCountR;
+    this.legMeshL.instanceMatrix.needsUpdate = true;
+    this.legMeshR.instanceMatrix.needsUpdate = true;
+    if (this.legMeshL.instanceColor) this.legMeshL.instanceColor.needsUpdate = true;
+    if (this.legMeshR.instanceColor) this.legMeshR.instanceColor.needsUpdate = true;
+    this.wheelMesh.count = wheelCount;
+    this.wheelMesh.instanceMatrix.needsUpdate = true;
+    if (this.wheelMesh.instanceColor) this.wheelMesh.instanceColor.needsUpdate = true;
 
     // Крыши башен — по владельцу (серая — нейтральная)
     world.towers.forEach((t, i) => {
@@ -1447,7 +1558,7 @@ export class Renderer {
           if (Math.random() < 0.15) this.smoke.spawn(b.x + rand(-2, 2), 3.4, b.z + rand(-2, 2), rand(-0.3, 0.3), rand(0.9, 1.5), rand(-0.3, 0.3), 2.6, 0.3, 0.26, 0.22);
         }
         if (b.kind === 'refinery' && !b.underConstruction && Math.random() < 0.1) {
-          this.smoke.spawn(b.x + def.w * CELL * 0.25, 4.8, b.z, rand(-0.2, 0.2), rand(0.9, 1.4), rand(-0.2, 0.2), 3.2, 0.42, 0.4, 0.38);
+          this.smoke.spawn(b.x + def.w * CELL * 0.25, 4.8, b.z - def.h * CELL * 0.3, rand(-0.2, 0.2), rand(0.9, 1.4), rand(-0.2, 0.2), 3.2, 0.42, 0.4, 0.38);
         }
       }
     }
@@ -1500,7 +1611,6 @@ export class Renderer {
     const g = new THREE.Group();
     const w = def.w * CELL;
     const h = def.h * CELL;
-    const base = new THREE.Color(TEAM_COLORS[team]);
     // Фракционные палитры: ГЕЛИОС — кость и бирюза, Коалиция — ржавчина и янтарь, Дети бури — бронза и фиолет
     const PAL: Record<FactionId, { wall: number; roof: number; trim: number; glow: number }> = {
       helios: { wall: 0xc9bda3, roof: 0x27635c, trim: 0xe6dcc4, glow: 0x8ff7ff },
@@ -1511,156 +1621,216 @@ export class Renderer {
     const wallC = new THREE.Color(pal.wall);
     const roofC = new THREE.Color(pal.roof);
     const mat = new THREE.MeshStandardMaterial({ map: this.texBuilding, color: wallC, roughness: 0.85, metalness: 0.05 });
-    if (kind !== 'trench') {
-      const body = new THREE.Mesh(rbox(w * 0.92, 2.6, h * 0.92), mat);
-      body.position.y = 1.3;
-      g.add(body);
-      const roof = new THREE.Mesh(
-        rbox(w * 0.62, 0.7, h * 0.62),
-        new THREE.MeshStandardMaterial({ map: this.texBuilding, color: roofC, roughness: 0.95, metalness: 0 }),
-      );
-      roof.position.y = 2.9;
-      g.add(roof);
+    const roofMat = new THREE.MeshStandardMaterial({ map: this.texBuilding, color: roofC, roughness: 0.95, metalness: 0 });
+    const trimMat = new THREE.MeshStandardMaterial({ map: this.texMetal, color: pal.trim, roughness: 0.5, metalness: 0.5 });
+    const pipeMat = new THREE.MeshStandardMaterial({ map: this.texMetal, color: 0x8a8378, roughness: 0.45, metalness: 0.65 });
+    const darkMatB = new THREE.MeshStandardMaterial({ map: this.texMetal, color: 0x5a554c, roughness: 0.6, metalness: 0.4 });
+    const tankMat = new THREE.MeshStandardMaterial({ map: this.texMetal, color: wallC.clone().multiplyScalar(0.85), roughness: 0.5, metalness: 0.35 });
+    const winMat = new THREE.MeshBasicMaterial({ color: pal.glow });
+    const teamMat = new THREE.MeshStandardMaterial({ color: TEAM_COLORS[team], roughness: 0.6, metalness: 0.3 });
 
-      // Светящиеся окна фракции и угловые шпили — силуэт вместо голой коробки
-      const winMat = new THREE.MeshBasicMaterial({ color: pal.glow });
-      const nWin = Math.max(2, Math.floor(w / 2.2));
-      for (let i = 0; i < nWin; i++) {
-        const win = new THREE.Mesh(rbox(0.7, 0.55, 0.12), winMat);
-        win.position.set(-w * 0.32 + (i * w * 0.64) / Math.max(1, nWin - 1), 1.7, h * 0.47);
+    const box = (bw: number, bh: number, bd: number, m: THREE.Material, x: number, y: number, z: number, rz = 0, rx = 0): THREE.Mesh => {
+      const mesh = new THREE.Mesh(rbox(bw, bh, bd), m);
+      mesh.position.set(x, y, z);
+      mesh.rotation.set(rx, 0, rz);
+      g.add(mesh);
+      return mesh;
+    };
+    const cyl = (rt: number, rb: number, hh: number, seg: number, m: THREE.Material, x: number, y: number, z: number, rx = 0, rz = 0): THREE.Mesh => {
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, hh, seg), m);
+      mesh.position.set(x, y, z);
+      mesh.rotation.set(rx, 0, rz);
+      g.add(mesh);
+      return mesh;
+    };
+    const windows = (y: number, n: number, zoff: number, ww = 0.7): void => {
+      for (let i = 0; i < n; i++) {
+        const win = new THREE.Mesh(rbox(ww, 0.55, 0.12), winMat);
+        win.position.set(n === 1 ? 0 : -w * 0.32 + (i * w * 0.64) / (n - 1), y, zoff);
         g.add(win);
       }
-      const pipeMat = new THREE.MeshStandardMaterial({ map: this.texMetal, color: 0x8a8378, roughness: 0.45, metalness: 0.65 });
-      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, w * 0.8, 6), pipeMat);
-      pipe.rotation.z = Math.PI / 2;
-      pipe.position.set(0, 0.7, h * 0.48);
-      g.add(pipe);
-      const door = new THREE.Mesh(rbox(1.1, 1.6, 0.1), pipeMat);
-      door.position.set(w * 0.22, 0.8, h * 0.47);
-      g.add(door);
-      for (let i = 0; i < 3; i++) {
-        const vent = new THREE.Mesh(rbox(0.55, 0.4, 0.1), pipeMat);
-        vent.position.set(-w * 0.3 + i * w * 0.3, 2.25, h * 0.47);
-        g.add(vent);
+    };
+    const door = (x: number, zoff: number): void => {
+      const dr = new THREE.Mesh(rbox(1.1, 1.7, 0.12), darkMatB);
+      dr.position.set(x, 0.85, zoff);
+      g.add(dr);
+      const canopy = new THREE.Mesh(rbox(1.5, 0.12, 0.6), trimMat);
+      canopy.position.set(x, 1.85, zoff + 0.25);
+      canopy.rotation.x = 0.35;
+      g.add(canopy);
+    };
+
+    if (kind === 'hq') {
+      // Ступенчатая башня: широкий низ, командный пояс, узкий верх, угловые башенки
+      box(w * 0.96, 1.6, h * 0.96, mat, 0, 0.8, 0);
+      box(w * 0.68, 1.7, h * 0.68, mat, 0, 2.4, 0);
+      box(w * 0.44, 1.5, h * 0.44, roofMat, 0, 4.0, 0);
+      box(w * 0.72, 0.35, h * 0.72, teamMat, 0, 1.78, 0);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        cyl(0.55, 0.7, 2.6, 8, trimMat, sx * w * 0.42, 1.3, sz * h * 0.42);
+        cyl(0.72, 0.72, 0.3, 8, roofMat, sx * w * 0.42, 2.7, sz * h * 0.42);
       }
-      const trimMat = new THREE.MeshStandardMaterial({ map: this.texMetal, color: pal.trim, roughness: 0.5, metalness: 0.5 });
-      for (const sx of [-1, 1]) {
-        for (const sz of [-1, 1]) {
-          const spire = new THREE.Mesh(rbox(0.5, 3.6, 0.5), trimMat);
-          spire.position.set(sx * w * 0.44, 1.8, sz * h * 0.44);
-          g.add(spire);
-        }
-      }
-      // Фирменный верхний декор фракций
-      if (faction === 'helios' && kind === 'hq') {
-        const domeTop = new THREE.Mesh(
+      windows(2.5, 3, h * 0.345);
+      door(0, h * 0.49);
+      cyl(0.09, 0.14, 3.2, 6, pipeMat, -w * 0.18, 6.2, -h * 0.18);
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), new THREE.MeshBasicMaterial({ color: pal.glow }));
+      beacon.position.set(-w * 0.18, 7.9, -h * 0.18);
+      g.add(beacon);
+      g.userData.beacon = beacon;
+      if (faction === 'helios') {
+        const dome = new THREE.Mesh(
           new THREE.SphereGeometry(1.5, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2),
           new THREE.MeshStandardMaterial({ color: 0x9fd8e8, roughness: 0.15, metalness: 0.4, transparent: true, opacity: 0.75 }),
         );
-        domeTop.position.y = 3.3;
-        g.add(domeTop);
-      } else if (faction === 'storm' && (kind === 'hq' || kind === 'power')) {
-        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.7, 2.6, 6), trimMat);
-        spike.position.y = 4.4;
-        g.add(spike);
-      } else if (faction === 'coalition' && kind === 'factory') {
-        const stack = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.35, 0.45, 2.4, 8),
-          new THREE.MeshStandardMaterial({ color: 0x4a4038, roughness: 0.8 }),
-        );
-        stack.position.set(-w * 0.22, 3.6, -h * 0.22);
-        g.add(stack);
+        dome.position.y = 4.75;
+        g.add(dome);
       }
-    }
-
-    if (kind === 'turret') {
+      if (faction === 'storm') {
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.5, 2.2, 6), trimMat);
+        spike.position.set(w * 0.12, 5.8, -h * 0.12);
+        g.add(spike);
+      }
+    } else if (kind === 'refinery') {
+      // Цех сзади, три горизонтальные цистерны спереди, дымовая труба
+      box(w * 0.9, 2.2, h * 0.45, mat, 0, 1.1, -h * 0.26);
+      box(w * 0.94, 0.3, h * 0.5, roofMat, 0, 2.3, -h * 0.26);
+      for (let i = 0; i < 3; i++) {
+        const tx = -w * 0.3 + i * w * 0.3;
+        cyl(0.85, 0.85, w * 0.24, 14, tankMat, tx, 1.15, h * 0.18, 0, Math.PI / 2);
+        box(0.5, 0.7, 1.4, darkMatB, tx - w * 0.07, 0.35, h * 0.18);
+        box(0.5, 0.7, 1.4, darkMatB, tx + w * 0.07, 0.35, h * 0.18);
+      }
+      cyl(0.38, 0.52, 3.6, 10, darkMatB, w * 0.25, 2.8, -h * 0.3);
+      cyl(0.55, 0.55, 0.25, 10, pipeMat, w * 0.25, 4.55, -h * 0.3);
+      windows(1.4, 3, -h * 0.03);
+      door(-w * 0.3, -h * 0.03);
+    } else if (kind === 'barracks') {
+      // Длинный корпус с двускатной крышей и мешками у входа
+      box(w * 0.94, 2.0, h * 0.8, mat, 0, 1.0, 0);
+      box(w * 0.98, 0.18, h * 0.55, roofMat, 0, 2.45, -h * 0.2, 0, 0.62);
+      box(w * 0.98, 0.18, h * 0.55, roofMat, 0, 2.45, h * 0.2, 0, -0.62);
+      windows(1.25, 3, h * 0.41);
+      door(0, h * 0.41);
+      cyl(0.05, 0.08, 2.4, 6, pipeMat, w * 0.38, 3.4, -h * 0.1);
+      for (let i = 0; i < 3; i++) {
+        const bag = new THREE.Mesh(rbox(0.9, 0.4, 0.5), darkMatB);
+        bag.position.set(-0.9 + i * 0.9, 0.2, h * 0.52);
+        bag.rotation.y = (i - 1) * 0.25;
+        g.add(bag);
+      }
+    } else if (kind === 'factory') {
+      // Цех с пилообразной крышей, труба, вентиляторы и широкие ворота
+      box(w * 0.94, 2.8, h * 0.94, mat, 0, 1.4, 0);
+      for (let i = 0; i < 3; i++) {
+        box(w * 0.3, 0.16, h * 0.96, roofMat, -w * 0.32 + i * w * 0.32, 3.3, 0, 0.5);
+      }
+      cyl(0.42, 0.55, 3.4, 10, darkMatB, -w * 0.3, 3.4, -h * 0.3);
+      cyl(0.2, 0.2, 1.2, 8, pipeMat, w * 0.28, 3.6, -h * 0.25);
+      cyl(0.2, 0.2, 1.2, 8, pipeMat, w * 0.28, 3.6, h * 0.2);
+      const gate = new THREE.Mesh(rbox(w * 0.4, 2.0, 0.14), darkMatB);
+      gate.position.set(0, 1.0, h * 0.48);
+      g.add(gate);
+      windows(2.2, 4, h * 0.48, 0.6);
+    } else if (kind === 'power') {
+      // Градирня с светящимся кольцом
+      cyl(1.05, 1.65, 3.4, 16, mat, 0, 1.7, 0);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.14, 8, 20), trimMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 3.42;
+      g.add(rim);
+      box(w * 0.7, 0.9, h * 0.7, darkMatB, 0, 0.45, 0);
+      const glowRing = new THREE.Mesh(new THREE.TorusGeometry(1.52, 0.09, 6, 20), new THREE.MeshBasicMaterial({ color: pal.glow }));
+      glowRing.rotation.x = Math.PI / 2;
+      glowRing.position.y = 1.1;
+      g.add(glowRing);
+      cyl(0.07, 0.11, 1.3, 6, pipeMat, 0, 4.0, 0);
+    } else if (kind === 'turret') {
+      // Восьмигранный барабан и купол с башней-головой
+      cyl(1.5, 1.8, 2.3, 8, mat, 0, 1.15, 0);
+      cyl(1.85, 1.85, 0.35, 8, trimMat, 0, 2.45, 0);
       const head = new THREE.Group();
-      head.position.y = 2.5;
+      head.position.y = 2.85;
       const dome = new THREE.Mesh(
-        new THREE.SphereGeometry(0.85, 12, 8),
-        new THREE.MeshStandardMaterial({ color: roofC.clone().multiplyScalar(1.2), roughness: 0.5, metalness: 0.4 }),
+        new THREE.SphereGeometry(0.95, 14, 10),
+        new THREE.MeshStandardMaterial({ color: roofC.clone().multiplyScalar(1.25), roughness: 0.5, metalness: 0.4 }),
       );
       head.add(dome);
       const barrel = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.16, 0.2, 3.2, 8),
+        new THREE.CylinderGeometry(0.17, 0.22, 3.4, 10),
         new THREE.MeshStandardMaterial({ color: 0x2b2f2d, roughness: 0.45, metalness: 0.7 }),
       );
       barrel.rotation.x = Math.PI / 2;
-      barrel.position.set(0, 0.2, 1.5);
+      barrel.position.set(0, 0.25, 1.6);
       head.add(barrel);
       g.add(head);
       g.userData.head = head;
-    }
-    if (kind === 'refinery') {
-      const chimney = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.4, 0.5, 2.2, 8),
-        new THREE.MeshStandardMaterial({ color: 0x4a4a44, roughness: 0.8 }),
-      );
-      chimney.position.set(w * 0.25, 3.2, 0);
-      g.add(chimney);
-    }
-    if (kind === 'hq') {
-      const mast = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.1, 0.1, 3.5, 6),
-        new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.6, metalness: 0.5 }),
-      );
-      mast.position.set(0, 4.2, 0);
-      g.add(mast);
-      const beacon = new THREE.Mesh(
-        new THREE.SphereGeometry(0.17, 8, 6),
-        new THREE.MeshBasicMaterial({ color: pal.glow }),
-      );
-      beacon.position.set(0, 6.0, 0);
-      g.add(beacon);
-      g.userData.beacon = beacon;
-    }
-    if (kind === 'uplink') {
-      const mast = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.16, 0.3, 6.4, 8),
-        new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.6, metalness: 0.5 }),
-      );
-      mast.position.set(0, 5.4, 0);
-      g.add(mast);
+    } else if (kind === 'uplink') {
+      // Решётчатая мачта с чашей
+      box(w * 0.8, 0.8, h * 0.8, mat, 0, 0.4, 0);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 5.6, 6), trimMat);
+        leg.position.set(sx * 0.85, 3.4, sz * 0.85);
+        leg.rotation.set(sz * 0.16, 0, -sx * 0.16);
+        g.add(leg);
+      }
+      for (let i = 0; i < 3; i++) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(1.25 - i * 0.22, 0.06, 6, 4), trimMat);
+        ring.rotation.x = Math.PI / 2;
+        ring.rotation.z = Math.PI / 4;
+        ring.position.y = 1.8 + i * 1.6;
+        g.add(ring);
+      }
+      cyl(0.14, 0.2, 1.4, 8, pipeMat, 0, 6.3, 0);
       const dish = new THREE.Mesh(
-        new THREE.SphereGeometry(1.8, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2.6),
-        new THREE.MeshStandardMaterial({ color: wallC.clone().multiplyScalar(1.1), roughness: 0.4, metalness: 0.5, side: THREE.DoubleSide }),
+        new THREE.SphereGeometry(1.9, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2.6),
+        new THREE.MeshStandardMaterial({ color: wallC.clone().multiplyScalar(1.12), roughness: 0.4, metalness: 0.5, side: THREE.DoubleSide }),
       );
-      dish.position.set(0, 8.2, 0);
+      dish.position.set(0, 7.3, 0);
       dish.rotation.x = Math.PI; // чаша смотрит в небо — орбита слушает
       g.add(dish);
       g.userData.dish = dish;
-      const glow = new THREE.Mesh(
-        new THREE.TorusGeometry(1.1, 0.08, 8, 20),
-        new THREE.MeshBasicMaterial({ color: 0xffd979 }),
-      );
-      glow.position.set(0, 6.9, 0);
+      const glow = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.08, 8, 20), new THREE.MeshBasicMaterial({ color: 0xffd979 }));
+      glow.position.set(0, 6.2, 0);
       glow.rotation.x = Math.PI / 2;
       g.add(glow);
-    }
-    if (kind === 'totem') {
+    } else if (kind === 'totem') {
       // Столб из уменьшающихся ярусов и светящийся «глаз» наверху
       let ty = 1.1;
       let ts = 1.15;
       for (let i = 0; i < 4; i++) {
         const tier = new THREE.Mesh(
           rbox(w * 0.5 * ts, 1.1, h * 0.5 * ts),
-          new THREE.MeshStandardMaterial({ color: 0x8a6b4a, roughness: 0.9 }),
+          new THREE.MeshStandardMaterial({ map: this.texBuilding, color: 0x8a6b4a, roughness: 0.9 }),
         );
         tier.position.y = ty;
         g.add(tier);
         ty += 1.05;
         ts *= 0.78;
       }
-      const eye = new THREE.Mesh(
-        new THREE.SphereGeometry(0.55, 12, 10),
-        new THREE.MeshBasicMaterial({ color: 0xffb84d }),
-      );
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.55, 12, 10), new THREE.MeshBasicMaterial({ color: 0xffb84d }));
       eye.position.y = ty + 0.5;
       g.add(eye);
-    }
-    if (kind === 'trench') {
+      cyl(0.07, 0.1, 2.2, 6, pipeMat, w * 0.3, ty + 0.4, -h * 0.3);
+    } else if (kind === 'cell') {
+      // Теневой бункер: низкий корпус, люк, антенна, ящики
+      box(w * 0.94, 1.5, h * 0.94, darkMatB, 0, 0.75, 0);
+      box(w * 0.98, 0.3, h * 0.4, mat, 0, 1.55, -h * 0.28);
+      const hatch = new THREE.Mesh(new THREE.SphereGeometry(0.85, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), trimMat);
+      hatch.scale.y = 0.55;
+      hatch.position.set(0, 1.55, 0);
+      g.add(hatch);
+      door(w * 0.25, h * 0.48);
+      windows(0.9, 2, h * 0.48, 0.5);
+      for (let i = 0; i < 3; i++) {
+        const crate = new THREE.Mesh(rbox(0.8, 0.8, 0.8), pipeMat);
+        crate.position.set(-w * 0.48, 0.4, h * 0.3 - i * 0.85);
+        crate.rotation.y = i * 0.4;
+        g.add(crate);
+      }
+      cyl(0.04, 0.07, 2.6, 6, pipeMat, -w * 0.35, 2.4, -h * 0.35);
+    } else if (kind === 'trench') {
       // Мешки с песком по периметру — низкий вал вместо корпуса
-      const rimMat = new THREE.MeshStandardMaterial({ color: 0xa8905e, roughness: 1 });
+      const rimMat = new THREE.MeshStandardMaterial({ map: this.texBuilding, color: 0xa8905e, roughness: 1 });
       const mkWall = (x: number, z: number, ww: number, dd: number): void => {
         const wall = new THREE.Mesh(rbox(ww, 0.9, dd), rimMat);
         wall.position.set(x, 0.45, z);
@@ -1670,10 +1840,11 @@ export class Renderer {
       mkWall(0, h / 2 - 0.45, w * 0.98, 0.9);
       mkWall(-w / 2 + 0.45, 0, 0.9, h * 0.98);
       mkWall(w / 2 - 0.45, 0, 0.9, h * 0.98);
-      const flag = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.06, 0.06, 2.2, 6),
-        new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.6, metalness: 0.5 }),
-      );
+      const pit = new THREE.Mesh(new THREE.CircleGeometry(w * 0.34, 18), new THREE.MeshBasicMaterial({ color: 0x2e2114 }));
+      pit.rotation.x = -Math.PI / 2;
+      pit.position.y = 0.06;
+      g.add(pit);
+      const flag = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.2, 6), pipeMat);
       flag.position.set(0, 1.1, 0);
       g.add(flag);
     }
