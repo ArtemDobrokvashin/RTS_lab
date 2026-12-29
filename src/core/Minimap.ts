@@ -81,6 +81,12 @@ export class Minimap {
       c.fillRect(this.mx(b.x) - w / 2, this.mz(b.z) - h / 2, w, h);
     }
 
+    for (const t of world.towers) {
+      if (t.owner !== 0 && world.fogAt(t.x, t.z) < 1) continue;
+      c.fillStyle = t.owner === 0 ? '#35d0c0' : t.owner === 1 ? '#ff5a4a' : '#b8b0a0';
+      c.fillRect(this.mx(t.x) - 2, this.mz(t.z) - 2, 5, 5);
+    }
+
     for (const m of world.mines) {
       if (m.team !== 0 && world.fogAt(m.x, m.z) < 1) continue;
       c.fillStyle = m.team === 0 ? '#ffd979' : '#ff5a3c';

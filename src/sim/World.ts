@@ -8,12 +8,14 @@ import {
   RANK_NAMES, RANK_DMG_MUL, RANK_HP_BONUS, rankForKills,
 } from '../config';
 import type { Difficulty } from '../config';
-import type { Unit, Building, ResourceNode, Projectile, UnitKind, BuildingKind, Team, FactionId, Mine } from '../types';
+import type { Unit, Building, ResourceNode, Projectile, UnitKind, BuildingKind, Team, FactionId, Mine, WatchTower } from '../types';
 import { isActive } from '../types';
 
 let nextId = 1;
 
 const AIR_Y = 6.5; // высота полёта авиации (мировая Y снаряда/цели)
+const TOWER_SLOTS = 4; // мест в гарнизоне башни
+const TOWER_RANGE = 17; // дальность огня башни
 
 export interface WorldEvents {
   onEvent?: (msg: string, kind: 'info' | 'warn' | 'radio') => void;
@@ -61,6 +63,7 @@ export class World {
   stormCd: number[] = [9999, 9999]; // заряд тотема (>9000 — тотема нет)
   stormTimer = 0; // сколько секунд ещё бушует буря
   stormTeam: Team = TEAM_PLAYER; // команда, поднявшая бурю (враг замедлен)
+  towers: WatchTower[] = []; // сторожевые башни (нейтральные структуры)
 
   // Сложность ИИ (ставит Game из прогресса перед setup)
   difficulty: Difficulty = 1;
@@ -84,7 +87,7 @@ export class World {
       state: 'idle', flow: null, flowTx: x, flowTz: z, tx: x, tz: z,
       targetUnitId: -1, targetBuildingId: -1, nodeId: -1, homeId: -1,
       cooldown: 0, carry: 0, gatherTimer: 0, selected: false, alive: true, holdPosition: false,
-      kills: 0, rank: 0,
+      garrisonId: -1, kills: 0, rank: 0,
       stealth: def.stealth ?? false, detected: false, mineCd: 0, markedUntil: 0,
     };
     this.units.push(u);
@@ -211,6 +214,7 @@ export class World {
     this.updateProjectiles(dt);
     this.updateSuper(dt);
     this.updateMines();
+    this.updateTowers(dt);
     this.fogTimer += dt;
     if (this.fogTimer >= 0.4) {
       this.fogTimer = 0;
@@ -523,7 +527,10 @@ export class World {
     }
     switch (u.state) {
       case 'move':
-        if (this.followFlow(u, dt)) u.state = 'idle';
+        if (this.followFlow(u, dt)) {
+          if (u.garrisonId >= 0 && !this.tryEnterTower(u)) u.garrisonId = -1; // успех: garrisonId остаётся — жильца ищут по нему
+          if (u.state === 'move') u.state = 'idle';
+        }
         break;
       case 'attackmove': {
         const t = u.damage > 0 ? this.acquireTarget(u) : null;
@@ -656,12 +663,12 @@ export class World {
   private applySeparation(): void {
     const scratch = this.scratch;
     for (const u of this.units) {
-      if (!u.alive) continue;
+      if (!u.alive || u.state === 'garrisoned') continue; // жильцы башен не толкаются
       this.hash.queryRadius(u.x, u.z, 4, scratch);
       for (const id of scratch) {
         if (id === u.id) continue;
         const o = this.unitMap.get(id);
-        if (!o || !o.alive) continue;
+        if (!o || !o.alive || o.state === 'garrisoned') continue;
         const dx = u.x - o.x;
         const dz = u.z - o.z;
         const d = Math.hypot(dx, dz);
@@ -825,6 +832,79 @@ export class World {
     }
   }
 
+  canGarrison(kind: UnitKind): boolean {
+    return kind === 'rifleman' || kind === 'stalker' || kind === 'saboteur' || kind === 'hacker' || kind === 'marker';
+  }
+
+  ejectFromTower(u: Unit): void {
+    const t = this.towers.find((tw) => tw.id === u.garrisonId);
+    if (t) t.occupants = t.occupants.filter((id) => id !== u.id);
+    u.garrisonId = -1;
+    if (u.state === 'garrisoned') u.state = 'idle';
+    u.flow = null;
+  }
+
+  /** Приказ занять башню: пехота идёт внутрь, остальные — просто к башне. */
+  issueGarrison(units: Unit[], towerId: number): void {
+    const t = this.towers.find((tw) => tw.id === towerId);
+    if (!t) return;
+    const foot = units.filter((u) => u.alive && this.canGarrison(u.kind));
+    const rest = units.filter((u) => u.alive && !this.canGarrison(u.kind));
+    if (rest.length > 0) this.issueMove(rest, t.x, t.z, false);
+    for (const u of foot) {
+      if (u.state === 'garrisoned') this.ejectFromTower(u);
+      u.garrisonId = towerId;
+    }
+    if (foot.length > 0) this.issueMove(foot, t.x, t.z, false);
+  }
+
+  private tryEnterTower(u: Unit): boolean {
+    const t = this.towers.find((tw) => tw.id === u.garrisonId);
+    if (!t) return false;
+    if (t.occupants.length >= TOWER_SLOTS) return false;
+    if (t.occupants.length > 0 && t.owner !== u.team) return false; // чужих жильцов не вытесняют
+    if (t.occupants.length === 0) t.owner = u.team; // пустая башня переходит новому хозяину
+    t.occupants.push(u.id);
+    u.x = t.x;
+    u.z = t.z;
+    u.state = 'garrisoned';
+    u.targetUnitId = -1;
+    u.targetBuildingId = -1;
+    return true;
+  }
+
+  pickTower(x: number, z: number): WatchTower | null {
+    let best: WatchTower | null = null;
+    let bd = 3.6 * 3.6;
+    for (const t of this.towers) {
+      const d2 = dist2(x, z, t.x, t.z);
+      if (d2 < bd) {
+        bd = d2;
+        best = t;
+      }
+    }
+    return best;
+  }
+
+  private updateTowers(dt: number): void {
+    for (const t of this.towers) {
+      if (t.occupants.some((id) => !this.unitMap.has(id))) {
+        t.occupants = t.occupants.filter((id) => this.unitMap.has(id));
+      }
+      if (t.occupants.length === 0 || (t.owner !== 0 && t.owner !== 1)) continue;
+      t.cooldown -= dt;
+      if (t.cooldown > 0) continue;
+      const team = t.owner as Team;
+      const target = this.nearestEnemyUnit(team, t.x, t.z, TOWER_RANGE);
+      if (!target) continue;
+      t.cooldown = 0.9;
+      const src = this.unitMap.get(t.occupants[0]);
+      const dmg = 8 + t.occupants.length * 5; // чем полнее гарнизон, тем тяжелее огонь
+      this.fireProjectile(team, t.x, 5.2, t.z, target.id, -1, 95, dmg, src?.kind, t.occupants[0]);
+      this.events.onShoot?.(t.x, t.z);
+    }
+  }
+
   damageMulFor(u: Unit): number {
     return RANK_DMG_MUL[u.rank] ?? 1;
   }
@@ -918,6 +998,7 @@ export class World {
     ff.compute(x, z);
     for (const u of units) {
       if (!u.alive) continue;
+      if (u.state === 'garrisoned') this.ejectFromTower(u);
       u.state = attackmove ? 'attackmove' : 'move';
       u.tx = x;
       u.tz = z;
@@ -933,6 +1014,7 @@ export class World {
   issueAttack(units: Unit[], targetUnitId: number, targetBuildingId: number): void {
     for (const u of units) {
       if (!u.alive) continue;
+      if (u.state === 'garrisoned') this.ejectFromTower(u);
       u.state = 'attack';
       u.targetUnitId = targetUnitId;
       u.targetBuildingId = targetBuildingId;
@@ -943,6 +1025,7 @@ export class World {
   stop(units: Unit[]): void {
     for (const u of units) {
       if (!u.alive) continue;
+      if (u.state === 'garrisoned') this.ejectFromTower(u);
       u.state = 'idle';
       u.flow = null;
       u.targetUnitId = -1;
@@ -1102,6 +1185,16 @@ export class World {
     // Базы
     this.buildBase(TEAM_PLAYER, baseP.cx, baseP.cz);
     this.buildBase(TEAM_ENEMY, baseE.cx, baseE.cz);
+
+    // Сторожевые башни: нейтральные точки силы у центра и флангов
+    this.towers = [];
+    const towerSpots: [number, number][] = [[18, -6], [-18, 6], [6, 18], [-6, -18], [36, 28], [-36, -28]];
+    for (const [tx, tz] of towerSpots) {
+      const c = this.grid.worldToCell(tx, tz);
+      const free = this.grid.nearestFree(c.cx, c.cz);
+      const pos = this.grid.cellToWorld(free.cx, free.cz);
+      this.towers.push({ id: nextId++, x: pos.x, z: pos.z, owner: -1, occupants: [], cooldown: 0 });
+    }
     this.updateFog();
   }
 

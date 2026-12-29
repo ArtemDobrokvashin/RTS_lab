@@ -152,6 +152,8 @@ export class Renderer {
   private markerMesh!: THREE.InstancedMesh;
   private markerShown = 0;
   private shadowMesh!: THREE.InstancedMesh;
+  private towerMesh!: THREE.InstancedMesh;
+  private towerCapMesh!: THREE.InstancedMesh;
   private shadowShown = 0;
   private dustTimer = 0;
   private buildingMeshes = new Map<number, THREE.Group>();
@@ -307,6 +309,26 @@ export class Renderer {
     this.shadowMesh.frustumCulled = false;
     this.scene.add(this.shadowMesh);
 
+    // Сторожевые башни: каменный корпус + крыша-плита цвета владельца
+    const towerBodyGeo = mergeGeometries([
+      new THREE.CylinderGeometry(1.7, 2.1, 4.4, 8).translate(0, 2.2, 0),
+      new THREE.CylinderGeometry(2.3, 2.3, 0.5, 8).translate(0, 4.6, 0),
+    ])!;
+    this.towerMesh = new THREE.InstancedMesh(
+      towerBodyGeo,
+      new THREE.MeshStandardMaterial({ color: 0x8d8478, roughness: 0.9 }),
+      16,
+    );
+    this.towerMesh.frustumCulled = false;
+    this.scene.add(this.towerMesh);
+    this.towerCapMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(3.6, 0.55, 3.6),
+      new THREE.MeshStandardMaterial({ roughness: 0.7, metalness: 0.1 }),
+      16,
+    );
+    this.towerCapMesh.frustumCulled = false;
+    this.scene.add(this.towerCapMesh);
+
     // Полоски здоровья
     this.barMesh = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(1.7, 0.22),
@@ -391,6 +413,20 @@ export class Renderer {
     });
     this.rockMesh.count = world.rocks.length;
     this.rockMesh.instanceMatrix.needsUpdate = true;
+    world.towers.forEach((t, i) => {
+      d.position.set(t.x, 0, t.z);
+      d.rotation.set(0, 0, 0);
+      d.scale.set(1, 1, 1);
+      d.updateMatrix();
+      this.towerMesh.setMatrixAt(i, d.matrix);
+      d.position.set(t.x, 5.05, t.z);
+      d.updateMatrix();
+      this.towerCapMesh.setMatrixAt(i, d.matrix);
+    });
+    this.towerMesh.count = world.towers.length;
+    this.towerCapMesh.count = world.towers.length;
+    this.towerMesh.instanceMatrix.needsUpdate = true;
+    this.towerCapMesh.instanceMatrix.needsUpdate = true;
   }
 
   // ── Эффекты ─────────────────────────────────────────────────────────
@@ -428,6 +464,8 @@ export class Renderer {
     const d = this.dummy;
 
     // Юниты
+    const towerById = new Map(world.towers.map((t) => [t.id, t]));
+    const towerSlot = new Map<number, number>();
     const aliveNow = new Set<number>();
     for (const u of world.units) {
       if (!u.alive) continue;
@@ -440,7 +478,20 @@ export class Renderer {
         rec = { mesh, slot };
         this.unitRendered.set(u.id, rec);
       }
-      d.position.set(u.x, UNIT_Y[u.kind], u.z);
+      if (u.state === 'garrisoned') {
+        // Жилец стоит на платформе башни, а не в её центре
+        const tw = towerById.get(u.garrisonId);
+        const idx = tw ? towerSlot.get(tw.id) ?? 0 : 0;
+        if (tw) towerSlot.set(tw.id, idx + 1);
+        const a = (idx / 4) * Math.PI * 2 + 0.6;
+        d.position.set(
+          tw ? tw.x + Math.cos(a) * 1.15 : u.x,
+          4.95 + UNIT_Y[u.kind],
+          tw ? tw.z + Math.sin(a) * 1.15 : u.z,
+        );
+      } else {
+        d.position.set(u.x, UNIT_Y[u.kind], u.z);
+      }
       d.rotation.set(0, u.angle, 0);
       d.scale.set(1, 1, 1);
       d.updateMatrix();
@@ -462,6 +513,13 @@ export class Renderer {
         this.unitRendered.delete(id);
       }
     }
+
+    // Крыши башен — по владельцу (серая — нейтральная)
+    world.towers.forEach((t, i) => {
+      this.tmpColor.set(t.owner === 0 ? 0x35d0c0 : t.owner === 1 ? 0xff5a4a : 0x8a8a8a);
+      this.towerCapMesh.setColorAt(i, this.tmpColor);
+    });
+    if (this.towerCapMesh.instanceColor) this.towerCapMesh.instanceColor.needsUpdate = true;
 
     // Кольца выделения
     let ri = 0;

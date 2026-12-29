@@ -242,6 +242,12 @@ export class Game {
       this.audio.attack();
       return;
     }
+    const tw = this.world.pickTower(x, z);
+    if (tw) {
+      this.world.issueGarrison(sel, tw.id); // пехота займёт башню, остальные подойдут следом
+      this.audio.move();
+      return;
+    }
     this.world.issueMove(sel, x, z, false);
     this.audio.move();
   }

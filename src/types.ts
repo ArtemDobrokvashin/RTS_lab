@@ -14,7 +14,8 @@ export type UnitState =
   | 'attack'
   | 'harvest_go'
   | 'harvest_gather'
-  | 'harvest_return';
+  | 'harvest_return'
+  | 'garrisoned'; // внутри сторожевой башни
 
 import type { FlowField } from './sim/Pathfinding';
 
@@ -47,6 +48,7 @@ export interface Unit {
   cooldown: number;
   carry: number;
   gatherTimer: number;
+  garrisonId: number; // башня-цель/текущий гарнизон (-1 — нет)
   kills: number; // убийства для ветеранства
   rank: number; // 0 новобранец, 1 ветеран, 2 элита
   stealth: boolean; // «Тень»: невидима, пока враг не подойдёт вплотную
@@ -80,6 +82,16 @@ export interface Building {
   angle: number;
   selected: boolean;
   alive: boolean;
+}
+
+/** Сторожевая башня: нейтральная структура, захватывается пехотой. */
+export interface WatchTower {
+  id: number;
+  x: number;
+  z: number;
+  owner: number; // -1 нейтральная, 0 игрок, 1 враг
+  occupants: number[]; // id юнитов внутри (до 4)
+  cooldown: number;
 }
 
 export interface ResourceNode {

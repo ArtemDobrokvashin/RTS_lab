@@ -2,7 +2,7 @@ import { World } from '../sim/World';
 import { UNIT_DEFS, BUILDING_DEFS, DIFFICULTY } from '../config';
 import type { BuildingKind, Team } from '../types';
 import { isActive } from '../types';
-import { dist } from '../util';
+import { dist, dist2 } from '../util';
 
 type AIState = 'train' | 'attack' | 'defend';
 
@@ -25,6 +25,7 @@ export class AIController {
   private trenchTimer = 35;
   private uplinkTimer = 100; // ГЕЛИОС строит ретранслятор и бьёт с орбиты
   private portTimer = 5; // спецтехника фабрики — приоритетный цикл
+  private towerTimer = 20; // занятие сторожевых башен
 
   constructor(private world: World, private team: Team) {}
 
@@ -45,6 +46,7 @@ export class AIController {
   }
 
   update(dt: number): void {
+    this.towerTimer -= dt;
     this.cellTimer -= dt;
     this.trenchTimer -= dt;
     this.uplinkTimer -= dt;
@@ -185,6 +187,16 @@ export class AIController {
         if (brs && brs.queue.length < 1 && Math.random() < 0.4) this.world.queueUnit(brs, 'stalker');
       }
 
+
+      // Гарнизоны: свободная пехота занимает ближайшую чужую/пустую башню
+      if (this.towerTimer <= 0) {
+        this.towerTimer = 25;
+        const foot = my.filter((u) => this.world.canGarrison(u.kind) && u.state === 'idle');
+        const tws = this.world.towers
+          .filter((t) => t.owner !== this.team && t.occupants.length === 0)
+          .sort((a, b) => dist2(a.x, a.z, baseX, baseZ) - dist2(b.x, b.z, baseX, baseZ));
+        if (tws.length > 0 && foot.length >= 2) this.world.issueGarrison(foot.slice(0, 4), tws[0].id);
+      }
 
       // Минёры Коалиции: кольцо мин вокруг штаба
       const layers = my.filter((u) => u.kind === 'minelayer');
