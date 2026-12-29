@@ -2,8 +2,10 @@
 
 export type Team = 0 | 1;
 
-export type UnitKind = 'rifleman' | 'apc' | 'harvester' | 'drone' | 'arty';
-export type BuildingKind = 'hq' | 'refinery' | 'barracks' | 'factory' | 'power' | 'turret' | 'uplink';
+export type UnitKind = 'rifleman' | 'apc' | 'harvester' | 'drone' | 'arty' | 'minelayer' | 'stalker';
+export type BuildingKind = 'hq' | 'refinery' | 'barracks' | 'factory' | 'power' | 'turret' | 'uplink' | 'totem';
+
+export type FactionId = 'helios' | 'coalition' | 'storm';
 
 export type UnitState =
   | 'idle'
@@ -45,6 +47,9 @@ export interface Unit {
   cooldown: number;
   carry: number;
   gatherTimer: number;
+  stealth: boolean; // «Тень»: невидима, пока враг не подойдёт вплотную
+  detected: boolean; // стелс обнаружен ближайшим врагом (обновляет туман войны)
+  mineCd: number; // перезарядка постановки мин (минёр)
   selected: boolean;
   alive: boolean;
   holdPosition: boolean;
@@ -91,6 +96,14 @@ export interface Projectile {
   damage: number;
   team: Team;
   alive: boolean;
+}
+
+export interface Mine {
+  id: number;
+  x: number;
+  z: number;
+  team: Team;
+  armed: boolean;
 }
 
 export function isActive(b: Building): boolean {

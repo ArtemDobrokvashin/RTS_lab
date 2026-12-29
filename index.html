@@ -140,6 +140,10 @@
     #briefing p { color: #d8e2dd; line-height: 1.6; white-space: pre-line; }
     #briefing button { margin-top: 20px; padding: 10px 30px; background: var(--teal); color: #06231f; border: none; border-radius: 6px; font-size: 15px; font-weight: 700; letter-spacing: 2px; cursor: pointer; text-transform: uppercase; }
     #briefing button:hover { filter: brightness(1.15); }
+    #briefing .brief-opts { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 14px; }
+    #briefing .brief-opts button { margin-top: 0; padding: 6px 14px; font-size: 12px; background: rgba(53,208,192,0.12); color: var(--teal); border: 1px solid rgba(53,208,192,0.45); }
+    #briefing .brief-opts button.active { background: var(--teal); color: #06231f; }
+    #briefing .brief-opts button:disabled { opacity: 0.4; cursor: default; }
   </style>
   </head>
   <body>
@@ -169,11 +173,11 @@
 
       <div id="buildbar" class="panel"></div>
 
-      <div id="hint">Стрелки — камера · Q/E — поворот · колесо — зум · A — атака · S — стоп · H — держать · 1–6 — стройка (6 — Ретранслятор) · M — звук</div>
+      <div id="hint">Стрелки — камера · Q/E — поворот · колесо — зум · A — атака · S — стоп · H — держать · 1–7 — стройка (6 — Ретранслятор, 7 — Тотем) · M — звук</div>
 
       <div id="selbox"></div>
 
-      <div id="briefing"><div class="brief-box"><h1></h1><p></p><button>В бой</button></div></div>
+      <div id="briefing"><div class="brief-box"><h1></h1><p></p><div id="brief-missions" class="brief-opts"></div><div id="brief-factions" class="brief-opts"></div><button id="brief-start">В бой</button></div></div>
     <div id="overlay"><h1></h1><p></p><button>Начать заново</button></div>
 
       <div id="loading"><div>Дыхание Песков</div><div class="bar"><i></i></div></div>

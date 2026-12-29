@@ -6,10 +6,10 @@ import { HUD } from '../ui/HUD';
 import { Audio } from '../audio/Audio';
 import { AIController } from '../ai/AIController';
 import { Minimap } from './Minimap';
-import { MISSIONS } from '../story/missions';
+import { MISSIONS, getMission } from '../story/missions';
 import type { MissionDef } from '../story/missions';
-import { SIM_DT, TEAM_PLAYER, TEAM_ENEMY, BUILDING_DEFS, BUILD_ORDER } from '../config';
-import type { Building, BuildingKind, Unit, UnitKind } from '../types';
+import { SIM_DT, TEAM_PLAYER, TEAM_ENEMY, BUILDING_DEFS, BUILD_ORDER, FACTIONS, FACTION_BUILDINGS } from '../config';
+import type { Building, BuildingKind, FactionId, ResourceNode, Unit, UnitKind } from '../types';
 
 export class Game {
   world = new World();
@@ -25,6 +25,12 @@ export class Game {
   superMode = false;
   started = false; // брифинг показан — симуляция ждёт кнопку «В бой»
   mission: MissionDef = MISSIONS[0];
+  missionId = 'm1_forpost';
+  factionId: FactionId = 'helios';
+  private lastDt = 0;
+  private holdProgress = 0;
+  private holdHalfFired = false;
+  private shrines: ResourceNode[] = [];
 
   private accum = 0;
   private over = false;
@@ -36,8 +42,7 @@ export class Game {
     this.renderer = new Renderer(canvas);
     this.camera = new CameraController(this.renderer.camera);
     this.minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement);
-    this.world.setup();
-    this.renderer.buildStatic(this.world);
+    // Мир поднимается в begin() — после выбора миссии и фракции в брифинге
     this.selBox = document.getElementById('selbox') as HTMLElement;
 
     this.hud = new HUD(this);
@@ -74,12 +79,24 @@ export class Game {
     this.input = new Input(canvas, this);
     this.ai = new AIController(this.world, TEAM_ENEMY);
 
-    this.hud.setObjective(this.mission.objective);
-    this.hud.showBriefing(this.mission, () => this.startMission());
+    this.hud.showBriefing({
+      missions: MISSIONS,
+      missionId: this.missionId,
+      factions: Object.values(FACTIONS),
+      factionId: this.factionId,
+      onSelectMission: (id) => {
+        this.missionId = id;
+      },
+      onSelectFaction: (id) => {
+        this.factionId = id;
+      },
+      onStart: () => this.begin(),
+    });
   }
 
   // ── Кадр ─────────────────────────────────────────────────────────────
   update(dt: number): void {
+    this.lastDt = dt;
     if (this.over) {
       this.renderer.sync(this.world, dt);
       this.renderer.render();
@@ -206,13 +223,9 @@ export class Game {
   }
 
   holdSelected(): void {
-    for (const u of this.selectedUnits()) {
-      u.holdPosition = true;
-      u.state = 'idle';
-      u.flow = null;
-      u.targetUnitId = -1;
-      u.targetBuildingId = -1;
-    }
+    const sel = this.selectedUnits();
+    this.world.stop(sel); // заодно минёры ставят мины
+    for (const u of sel) u.holdPosition = true;
   }
 
   // ── Строительство / производство ─────────────────────────────────────
@@ -225,6 +238,12 @@ export class Game {
     const kind = BUILD_ORDER[idx];
     if (!kind) return;
     const def = BUILDING_DEFS[kind];
+    const fb = FACTION_BUILDINGS[kind];
+    if (fb && this.world.factions[TEAM_PLAYER] !== fb) {
+      this.audio.error();
+      this.hud.log('Эта постройка недоступна вашей фракции', 'warn');
+      return;
+    }
     if (this.world.credits[TEAM_PLAYER] < def.cost) {
       this.audio.error();
       this.hud.log('Не хватает Светоча', 'warn');
@@ -245,6 +264,12 @@ export class Game {
       this.hud.log('Здесь строить нельзя', 'warn');
       return;
     }
+    const fb = FACTION_BUILDINGS[kind];
+    if (fb && this.world.factions[TEAM_PLAYER] !== fb) {
+      this.audio.error();
+      this.hud.log('Эта постройка недоступна вашей фракции', 'warn');
+      return;
+    }
     if (this.world.credits[TEAM_PLAYER] < def.cost) {
       this.audio.error();
       this.hud.log('Не хватает Светоча', 'warn');
@@ -261,7 +286,27 @@ export class Game {
     else this.audio.error();
   }
 
-  startMission(): void {
+  private begin(): void {
+    this.mission = getMission(this.missionId);
+    this.world.factions[TEAM_PLAYER] = this.factionId;
+    this.world.setup();
+    this.renderer.buildStatic(this.world);
+    if (this.mission.winKind === 'holdNodes') {
+      const spots: [number, number][] = [[0, 0], [24, -18], [-24, 18]];
+      this.shrines = spots.map(([x, z]) => {
+        let best = this.world.nodes[0];
+        let bd = Infinity;
+        for (const n of this.world.nodes) {
+          const d = (n.x - x) ** 2 + (n.z - z) ** 2;
+          if (d < bd) {
+            bd = d;
+            best = n;
+          }
+        }
+        return best;
+      });
+    }
+    this.hud.setObjective(this.mission.objective);
     this.started = true;
     this.mission.introRadio.forEach((line, i) => {
       window.setTimeout(() => this.hud.log(line, 'radio'), 600 + i * 2600);
@@ -278,6 +323,14 @@ export class Game {
     this.buildMode = null;
     this.hud.log('«Солнечный удар»: клик по земле — цель. Esc — отмена.', 'info');
     this.audio.attack();
+  }
+
+  castSandstorm(): void {
+    if (this.world.castSandstorm(TEAM_PLAYER)) {
+      this.audio.radio();
+    } else {
+      this.audio.error();
+    }
   }
 
   castSuper(x: number, z: number): void {
@@ -334,9 +387,48 @@ export class Game {
 
   private checkEnd(): void {
     const playerHq = this.world.buildings.find((b) => b.team === TEAM_PLAYER && b.kind === 'hq' && b.alive);
-    const enemyHq = this.world.buildings.find((b) => b.team === TEAM_ENEMY && b.kind === 'hq' && b.alive);
-    if (!playerHq) this.endGame(false);
-    else if (!enemyHq) this.endGame(true);
+    if (!playerHq) {
+      this.endGame(false);
+      return;
+    }
+    if (this.mission.winKind === 'destroyHq') {
+      const enemyHq = this.world.buildings.find((b) => b.team === TEAM_ENEMY && b.kind === 'hq' && b.alive);
+      if (!enemyHq) this.endGame(true);
+      return;
+    }
+
+    // holdNodes («Зов»): держи узлы, пока Дыхание не проснётся
+    let captured = 0;
+    for (const sh of this.shrines) {
+      if (sh.amount <= 0.01) continue;
+      let mine = false;
+      let theirs = false;
+      for (const u of this.world.units) {
+        if (!u.alive || u.kind === 'harvester') continue;
+        const d2 = (u.x - sh.x) ** 2 + (u.z - sh.z) ** 2;
+        if (d2 > 14 * 14) continue;
+        if (u.team === TEAM_PLAYER) mine = true;
+        else theirs = true;
+      }
+      if (mine && !theirs) captured++;
+    }
+    const needCount = this.mission.holdCount ?? 2;
+    const needTime = this.mission.holdTime ?? 240;
+    if (captured >= needCount) this.holdProgress += this.lastDt;
+    else this.holdProgress = Math.max(0, this.holdProgress - this.lastDt * 0.5);
+    const pct = Math.min(100, Math.round((this.holdProgress / needTime) * 100));
+    this.hud.setObjective(`Узлы: ${captured}/${needCount} · пробуждение ${pct}%`);
+
+    if (pct >= 50 && !this.holdHalfFired) {
+      this.holdHalfFired = true;
+      this.hud.log('Радио: «…вы слышите?.. Оно уже не спит…»', 'radio');
+      this.audio.alarm();
+      this.renderer.stormBurst(0, 0);
+      const enemyArmy = this.world.units.filter((u) => u.alive && u.team === TEAM_ENEMY && u.kind !== 'harvester');
+      this.world.issueMove(enemyArmy, playerHq.x, playerHq.z, true);
+      this.hud.log('Противник бросился к вашему штабу!', 'warn');
+    }
+    if (this.holdProgress >= needTime) this.endGame(true);
   }
 
   private endGame(win: boolean): void {

@@ -81,6 +81,12 @@ export class Minimap {
       c.fillRect(this.mx(b.x) - w / 2, this.mz(b.z) - h / 2, w, h);
     }
 
+    for (const m of world.mines) {
+      if (m.team !== 0 && world.fogAt(m.x, m.z) < 1) continue;
+      c.fillStyle = m.team === 0 ? '#ffd979' : '#ff5a3c';
+      c.fillRect(this.mx(m.x) - 1, this.mz(m.z) - 1, 2, 2);
+    }
+
     for (const u of world.units) {
       if (!u.alive) continue;
       if (u.team !== 0 && world.fogAt(u.x, u.z) < 2) continue;

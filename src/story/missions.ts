@@ -12,7 +12,10 @@ export interface MissionDef {
   winText: string;
   loseText: string;
   // 'destroyHq' — классика RA2; позже: holdPoint / escort / defendTimer / sabotage
-  winKind: 'destroyHq';
+  winKind: 'destroyHq' | 'holdNodes';
+  holdCount?: number; // сколько узлов удерживать (holdNodes)
+  holdTime?: number; // секунд удержания до победы
+  locked?: boolean; // миссия ещё в разработке
 }
 
 export const MISSIONS: MissionDef[] = [
@@ -40,11 +43,13 @@ export const MISSIONS: MissionDef[] = [
     briefing:
       'Разведка фиксирует аномалию в центре пустыни: узлы «Светоча» пульсируют в такт, которого нет в наших таблицах.\n\n' +
       'Удержите три узла десять минут. Что бы ни случилось — не слушайте голос на открытой частоте. Он называет вас по имени.',
-    objective: 'Удерживай узлы (в разработке)',
+    objective: 'Удерживай 2 узла из 3 · пробуди Дыхание',
     introRadio: ['Радио: «…вы слышите?..» — частота чиста, абонента нет.'],
     winText: 'Узлы удержаны. Тишина после бури — не облегчение, а ожидание.',
     loseText: 'Узлы потеряны. Голос в эфире замолчал — и это хуже.',
-    winKind: 'destroyHq',
+    winKind: 'holdNodes',
+    holdCount: 2,
+    holdTime: 240,
   },
   {
     id: 'm3_vybor',
@@ -52,7 +57,8 @@ export const MISSIONS: MissionDef[] = [
     briefing:
       'Архонт вышел на прямую связь. Он предлагает «слияние» — и гарантирует, что пустыня прекратит войну.\n\n' +
       'Цена вопроса станет ясна позже. А пока уничтожьте оба его ретранслятора.',
-    objective: 'Уничтожь ретрансляторы Архонта (в разработке)',
+    objective: 'Уничтожь ретрансляторы Архонта',
+    locked: true,
     introRadio: ['Архонт: «Майор. Мы уже встречались. Во всех ваших воспоминаниях».'],
     winText: 'Ретрансляторы молчат. Вопрос выбора остался.',
     loseText: 'Связь потеряна. Архонт удаляется улыбаясь.',

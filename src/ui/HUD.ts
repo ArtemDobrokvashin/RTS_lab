@@ -1,7 +1,8 @@
-import { BUILDING_DEFS, BUILD_ORDER, UNIT_DEFS } from '../config';
+import { BUILDING_DEFS, BUILD_ORDER, UNIT_DEFS, FACTION_BUILDINGS } from '../config';
+import type { FactionDef } from '../config';
 import type { World } from '../sim/World';
 import type { Game } from '../core/Game';
-import type { Building, UnitKind } from '../types';
+import type { Building, FactionId, UnitKind } from '../types';
 import { isActive } from '../types';
 import type { Minimap } from '../core/Minimap';
 import type { MissionDef } from '../story/missions';
@@ -13,6 +14,16 @@ function el<T extends HTMLElement>(id: string): T {
 function fmtCd(sec: number): string {
   const t = Math.max(0, Math.ceil(sec));
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+}
+
+interface BriefingOpts {
+  missions: MissionDef[];
+  missionId: string;
+  factions: FactionDef[];
+  factionId: FactionId;
+  onSelectMission: (id: string) => void;
+  onSelectFaction: (id: FactionId) => void;
+  onStart: () => void;
 }
 
 export class HUD {
@@ -34,6 +45,7 @@ export class HUD {
   private muteBtn = el('mutebtn');
   private superEl = el('super');
   private briefEl = el('briefing');
+  private briefOpts: BriefingOpts | null = null;
 
   private buildButtons: { kind: string; btn: HTMLButtonElement; cost: number }[] = [];
   private lastSig = '';
@@ -91,18 +103,52 @@ export class HUD {
     btn.onclick = () => window.location.reload();
   }
 
-  showBriefing(m: MissionDef, onStart: () => void): void {
-    const h1 = this.briefEl.querySelector('h1')!;
-    h1.textContent = m.title;
-    const par = this.briefEl.querySelector('p')!;
-    par.textContent = m.briefing;
-    const btn = this.briefEl.querySelector('button')!;
-    btn.textContent = m.startLabel ?? 'В бой';
+  showBriefing(opts: BriefingOpts): void {
+    this.briefOpts = opts;
     this.briefEl.className = 'show';
-    btn.onclick = () => {
+    this.renderBriefing();
+    el<HTMLButtonElement>('brief-start').onclick = () => {
       this.briefEl.className = '';
-      onStart();
+      opts.onStart();
     };
+  }
+
+  private renderBriefing(): void {
+    const o = this.briefOpts;
+    if (!o) return;
+    const m = o.missions.find((x) => x.id === o.missionId) ?? o.missions[0];
+    this.briefEl.querySelector('h1')!.textContent = m.title;
+    this.briefEl.querySelector('p')!.textContent = m.briefing;
+
+    const mBox = el('brief-missions');
+    mBox.innerHTML = '';
+    for (const mis of o.missions) {
+      const b = document.createElement('button');
+      b.textContent = mis.locked ? `${mis.title} — скоро` : mis.title;
+      b.disabled = !!mis.locked;
+      b.classList.toggle('active', mis.id === o.missionId);
+      b.addEventListener('click', () => {
+        o.onSelectMission(mis.id);
+        o.missionId = mis.id;
+        this.renderBriefing();
+      });
+      mBox.appendChild(b);
+    }
+
+    const fBox = el('brief-factions');
+    fBox.innerHTML = '';
+    for (const f of o.factions) {
+      const b = document.createElement('button');
+      b.textContent = f.name;
+      b.title = f.desc;
+      b.classList.toggle('active', f.id === o.factionId);
+      b.addEventListener('click', () => {
+        o.onSelectFaction(f.id);
+        o.factionId = f.id;
+        this.renderBriefing();
+      });
+      fBox.appendChild(b);
+    }
   }
 
   private signature(world: World): string {
@@ -114,7 +160,8 @@ export class HUD {
     for (const [k, v] of map) counts.push(`${k}:${v}`);
     const q = b ? `${b.id}:${b.kind}:${b.queue.length}:${Math.ceil(b.buildTimer)}` : 'none';
     const sc = world.superCd[0] > 9000 ? 99 : world.superCd[0] <= 0 ? 0 : Math.ceil(world.superCd[0] / 5);
-    return `${q}|${counts.join(',')}|${this.game.buildMode}|s${sc}`;
+    const sc2 = world.stormCd[0] > 9000 ? 99 : world.stormCd[0] <= 0 ? 0 : Math.ceil(world.stormCd[0] / 5);
+    return `${q}|${counts.join(',')}|${this.game.buildMode}|s${sc}|t${sc2}`;
   }
 
   update(world: World, dt: number): void {
@@ -133,22 +180,43 @@ export class HUD {
 
     this.muteBtn.textContent = this.game.audio.isMuted ? '✕' : '♪';
 
-    const scd = world.superCd[0];
-    if (scd > 9000) {
-      this.superEl.textContent = '☀ —';
+    const fac0 = world.factions[0];
+    if (fac0 === 'storm') {
+      const scd = world.stormCd[0];
+      if (scd > 9000) {
+        this.superEl.textContent = '🌪 —';
+        this.superEl.style.color = '';
+      } else if (scd <= 0) {
+        this.superEl.textContent = '🌪 ГОТОВА';
+        this.superEl.style.color = '#ffd979';
+      } else {
+        this.superEl.textContent = `🌪 ${fmtCd(scd)}`;
+        this.superEl.style.color = '';
+      }
+    } else if (fac0 === 'coalition') {
+      this.superEl.textContent = '⛭ мины';
       this.superEl.style.color = '';
-    } else if (scd <= 0) {
-      this.superEl.textContent = '☀ ГОТОВ';
-      this.superEl.style.color = '#ffd979';
     } else {
-      this.superEl.textContent = `☀ ${fmtCd(scd)}`;
-      this.superEl.style.color = '';
+      const scd = world.superCd[0];
+      if (scd > 9000) {
+        this.superEl.textContent = '☀ —';
+        this.superEl.style.color = '';
+      } else if (scd <= 0) {
+        this.superEl.textContent = '☀ ГОТОВ';
+        this.superEl.style.color = '#ffd979';
+      } else {
+        this.superEl.textContent = `☀ ${fmtCd(scd)}`;
+        this.superEl.style.color = '';
+      }
     }
 
     for (const b of this.buildButtons) {
       const active = this.game.buildMode === b.kind;
       b.btn.classList.toggle('active', active);
-      b.btn.disabled = world.credits[0] < b.cost && !active;
+      const facB = FACTION_BUILDINGS[b.kind as keyof typeof FACTION_BUILDINGS];
+      const gated = !!facB && world.factions[0] !== facB;
+      b.btn.disabled = gated || (world.credits[0] < b.cost && !active);
+      b.btn.style.opacity = gated ? '0.35' : '';
     }
 
     const sig = this.signature(world);
@@ -212,6 +280,20 @@ export class HUD {
         btn.addEventListener('click', () => {
           this.game.audio.ensure();
           this.game.armSuper();
+        });
+        this.cmdRowEl.appendChild(btn);
+      }
+
+      if (b.kind === 'totem') {
+        const ready = world.stormReady(0);
+        const btn = document.createElement('button');
+        btn.className = 'cmd';
+        btn.textContent = ready ? '🌪 Песчаная буря' : `🌪 Зарядка ${fmtCd(world.stormCd[0])}`;
+        btn.disabled = !ready || b.underConstruction || world.stormTimer > 0;
+        btn.title = 'Песчаная буря на 22 секунды: враг замедляется и стреляет хуже.';
+        btn.addEventListener('click', () => {
+          this.game.audio.ensure();
+          this.game.castSandstorm();
         });
         this.cmdRowEl.appendChild(btn);
       }

@@ -80,8 +80,29 @@ export class AIController {
     if (this.decideTimer <= 0) {
       this.decideTimer = 3;
       const invaders = enemies.filter((e) => dist(e.x, e.z, baseX, baseZ) < 48);
+
+      // Минёры Коалиции: кольцо мин вокруг штаба
+      const layers = my.filter((u) => u.kind === 'minelayer');
+      layers.forEach((ml, i) => {
+        if (ml.mineCd > 0 || ml.state === 'move' || ml.state === 'attackmove') return;
+        if (dist(ml.x, ml.z, baseX, baseZ) < 44) {
+          this.world.stop([ml]); // ставит мину
+        } else {
+          const a = (i / Math.max(1, layers.length)) * Math.PI * 2;
+          this.world.issueMove([ml], baseX + Math.cos(a) * 27, baseZ + Math.sin(a) * 27, false);
+        }
+      });
+
       if (invaders.length >= 2) {
         this.state = 'defend';
+      } else if (
+        factories[0] &&
+        factories[0].queue.length < 1 &&
+        this.world.credits[this.team] > 1400 &&
+        my.every((u) => u.kind !== 'minelayer')
+      ) {
+        this.world.queueUnit(factories[0], 'minelayer');
+        this.state = 'train';
       } else if (army.length >= 6 && this.world.credits[this.team] > 1700 && Math.random() < 0.4) {
         const f = factories[0];
         if (f && f.queue.length < 1) this.world.queueUnit(f, 'arty');

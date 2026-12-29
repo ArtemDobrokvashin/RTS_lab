@@ -8,7 +8,7 @@ import type { Unit, Building, UnitKind, BuildingKind, Team } from '../types';
 import { isActive } from '../types';
 import { rand } from '../util';
 
-const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65, drone: 1.7, arty: 0.55 };
+const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65, drone: 1.7, arty: 0.55, minelayer: 0.5, stalker: 0.85 };
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
 function makeGroundTexture(): THREE.CanvasTexture {
@@ -146,6 +146,8 @@ export class Renderer {
   private projMesh: THREE.InstancedMesh;
   private nodeMesh: THREE.InstancedMesh;
   private rockMesh: THREE.InstancedMesh;
+  private mineMesh!: THREE.InstancedMesh;
+  private mineShown = 0;
   private buildingMeshes = new Map<number, THREE.Group>();
   private particles: ParticleSystem;
   private ringCount = 0;
@@ -219,6 +221,8 @@ export class Renderer {
       harvester: new THREE.BoxGeometry(2.5, 1.25, 3.4),
       drone: droneGeo,
       arty: new THREE.BoxGeometry(1.7, 0.9, 3.6),
+      minelayer: new THREE.BoxGeometry(2.2, 1.0, 3.2),
+      stalker: new THREE.CapsuleGeometry(0.28, 0.95, 3, 8),
     };
     this.unitMeshes = {
       rifleman: new THREE.InstancedMesh(geos.rifleman, unitMat, MAX_UNITS),
@@ -226,6 +230,8 @@ export class Renderer {
       harvester: new THREE.InstancedMesh(geos.harvester, unitMat, MAX_UNITS),
       drone: new THREE.InstancedMesh(geos.drone, unitMat, MAX_UNITS),
       arty: new THREE.InstancedMesh(geos.arty, unitMat, MAX_UNITS),
+      minelayer: new THREE.InstancedMesh(geos.minelayer, unitMat, MAX_UNITS),
+      stalker: new THREE.InstancedMesh(geos.stalker, unitMat, MAX_UNITS),
     };
     for (const k of Object.keys(this.unitMeshes) as UnitKind[]) {
       const m = this.unitMeshes[k];
@@ -281,6 +287,16 @@ export class Renderer {
     );
     this.rockMesh.frustumCulled = false;
     this.scene.add(this.rockMesh);
+
+    // Мины Коалиции: плоские диски на земле
+    this.mineMesh = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.75, 0.85, 0.22, 10),
+      new THREE.MeshStandardMaterial({ color: 0x3a352c, roughness: 0.6, metalness: 0.4 }),
+      256,
+    );
+    this.mineMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mineMesh.frustumCulled = false;
+    this.scene.add(this.mineMesh);
 
     this.particles = new ParticleSystem(2500);
     this.scene.add(this.particles.object);
@@ -365,6 +381,7 @@ export class Renderer {
       const teamCol = new THREE.Color(TEAM_COLORS[u.team]);
       if (u.kind === 'harvester') teamCol.lerp(new THREE.Color(0xffd979), 0.45);
       if (u.kind === 'drone') teamCol.lerp(new THREE.Color(0xffffff), 0.35);
+      if (u.kind === 'stalker' && !u.detected) teamCol.lerp(new THREE.Color(0x0d2016), 0.6);
       rec.mesh.setColorAt(rec.slot, teamCol);
       rec.mesh.instanceMatrix.needsUpdate = true;
       if (rec.mesh.instanceColor) rec.mesh.instanceColor.needsUpdate = true;
@@ -446,6 +463,20 @@ export class Renderer {
     this.nodeMesh.count = world.nodes.length;
     this.nodeMesh.instanceMatrix.needsUpdate = true;
 
+    // Мины
+    let mi2 = 0;
+    for (const m of world.mines) {
+      if (m.team !== 0 && world.fogAt(m.x, m.z) < 1) continue;
+      d.position.set(m.x, 0.12, m.z);
+      d.rotation.set(0, 0, 0);
+      d.scale.set(1, 1, 1);
+      d.updateMatrix();
+      this.mineMesh.setMatrixAt(mi2++, d.matrix);
+    }
+    for (let i = mi2; i < this.mineShown; i++) this.mineMesh.setMatrixAt(i, ZERO);
+    this.mineShown = mi2;
+    this.mineMesh.instanceMatrix.needsUpdate = true;
+
     // Здания
     const seen = new Set<number>();
     for (const b of world.buildings) {
@@ -479,6 +510,24 @@ export class Renderer {
         this.scene.remove(g);
         this.buildingMeshes.delete(id);
       }
+    }
+
+    // Песчаная буря: пыль вокруг камеры и сгущение дымки горизонта
+    const sceneFog = this.scene.fog as THREE.Fog;
+    if (world.stormTimer > 0) {
+      const cp = this.camera.position;
+      for (let i = 0; i < 22; i++) {
+        this.particles.spawn(
+          cp.x + rand(-75, 75), rand(0.5, 11), cp.z + rand(-75, 75),
+          rand(6, 12), rand(-0.5, 0.4), rand(-2, 2),
+          rand(0.8, 1.8), 0.72, 0.6, 0.37,
+        );
+      }
+      sceneFog.near = 28;
+      sceneFog.far = 150;
+    } else {
+      sceneFog.near = 150;
+      sceneFog.far = 420;
     }
 
     this.updateFogTexture(world);
@@ -559,6 +608,27 @@ export class Renderer {
       glow.rotation.x = Math.PI / 2;
       g.add(glow);
     }
+    if (kind === 'totem') {
+      // Столб из уменьшающихся ярусов и светящийся «глаз» наверху
+      let ty = 1.1;
+      let ts = 1.15;
+      for (let i = 0; i < 4; i++) {
+        const tier = new THREE.Mesh(
+          new THREE.BoxGeometry(w * 0.5 * ts, 1.1, h * 0.5 * ts),
+          new THREE.MeshStandardMaterial({ color: 0x8a6b4a, roughness: 0.9 }),
+        );
+        tier.position.y = ty;
+        g.add(tier);
+        ty += 1.05;
+        ts *= 0.78;
+      }
+      const eye = new THREE.Mesh(
+        new THREE.SphereGeometry(0.55, 12, 10),
+        new THREE.MeshBasicMaterial({ color: 0xffb84d }),
+      );
+      eye.position.y = ty + 0.5;
+      g.add(eye);
+    }
     return g;
   }
 
@@ -600,6 +670,19 @@ export class Renderer {
     this.scene.add(beam);
     this.scene.add(ring);
     this.strikes.push({ beam, ring, phase: 'warn', t: SUPER.delay });
+  }
+
+  /** Всплеск пыли в точке (событие миссии «Зов» и т.п.). */
+  stormBurst(x: number, z: number): void {
+    for (let i = 0; i < 130; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = rand(3, 13);
+      this.particles.spawn(
+        x + rand(-4, 4), rand(0.5, 4), z + rand(-4, 4),
+        Math.cos(a) * sp, rand(1, 4), Math.sin(a) * sp,
+        rand(1.2, 2.6), 0.72, 0.6, 0.37,
+      );
+    }
   }
 
   strikeImpact(x: number, z: number): void {

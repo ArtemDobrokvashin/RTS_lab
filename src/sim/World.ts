@@ -3,9 +3,10 @@ import { FlowField } from './Pathfinding';
 import { SpatialHash, dist, dist2, rand, randInt, clamp } from '../util';
 import {
   UNIT_DEFS, BUILDING_DEFS, ECON, TEAM_PLAYER, TEAM_ENEMY, MAX_UNITS, MAX_PROJECTILES,
-  CELL, HALF_W, HALF_H, GRID_W, GRID_H, SUPER,
+  CELL, HALF_W, HALF_H, GRID_W, GRID_H, SUPER, SUPER_STORM, DETECT_RADIUS,
+  FACTIONS, FACTION_UNITS, FACTION_BUILDINGS,
 } from '../config';
-import type { Unit, Building, ResourceNode, Projectile, UnitKind, BuildingKind, Team } from '../types';
+import type { Unit, Building, ResourceNode, Projectile, UnitKind, BuildingKind, Team, FactionId, Mine } from '../types';
 import { isActive } from '../types';
 
 let nextId = 1;
@@ -50,17 +51,25 @@ export class World {
   superCd: number[] = [9999, 9999];
   private pendingStrikes: { x: number; z: number; timer: number; team: Team }[] = [];
 
+  // Фракции команд и их супер-механики
+  factions: FactionId[] = ['helios', 'coalition'];
+  mines: Mine[] = [];
+  stormCd: number[] = [9999, 9999]; // заряд тотема (>9000 — тотема нет)
+  stormTimer = 0; // сколько секунд ещё бушует буря
+  stormTeam: Team = TEAM_PLAYER; // команда, поднявшая бурю (враг замедлен)
+
   // ── Спавн ────────────────────────────────────────────────────────────
   spawnUnit(kind: UnitKind, team: Team, x: number, z: number): Unit {
     const def = UNIT_DEFS[kind];
     const u: Unit = {
       id: nextId++, kind, team, x, z, angle: rand(0, Math.PI * 2),
-      hp: def.hp, maxHp: def.hp, speed: def.speed, radius: def.radius,
+      hp: def.hp, maxHp: def.hp, speed: def.speed * FACTIONS[this.factions[team]].speedMult, radius: def.radius,
       range: def.range, damage: def.damage, fireRate: def.fireRate,
       projectileSpeed: def.projectileSpeed, sight: def.sight,
       state: 'idle', flow: null, flowTx: x, flowTz: z, tx: x, tz: z,
       targetUnitId: -1, targetBuildingId: -1, nodeId: -1, homeId: -1,
       cooldown: 0, carry: 0, gatherTimer: 0, selected: false, alive: true, holdPosition: false,
+      stealth: def.stealth ?? false, detected: false, mineCd: 0,
     };
     this.units.push(u);
     this.unitMap.set(u.id, u);
@@ -101,11 +110,14 @@ export class World {
   placeBuilding(kind: BuildingKind, team: Team, cx: number, cz: number, instant = false): Building | null {
     const def = BUILDING_DEFS[kind];
     if (!this.canPlace(kind, cx, cz)) return null;
+    const fb = FACTION_BUILDINGS[kind];
+    if (fb && this.factions[team] !== fb) return null;
     const b: Building = {
       id: nextId++, kind, team, cx, cz, w: def.w, h: def.h,
       x: (cx + def.w / 2) * CELL - HALF_W,
       z: (cz + def.h / 2) * CELL - HALF_H,
-      hp: def.hp, maxHp: def.hp,
+      hp: Math.round(def.hp * FACTIONS[this.factions[team]].buildingHpMult),
+      maxHp: Math.round(def.hp * FACTIONS[this.factions[team]].buildingHpMult),
       underConstruction: !instant, buildTimer: instant ? 0 : def.buildTime,
       queue: [], queueTimer: 0, cooldown: 0, angle: 0, selected: false, alive: true,
     };
@@ -115,6 +127,7 @@ export class World {
     this.buildings.push(b);
     this.buildingMap.set(b.id, b);
     if (kind === 'uplink' && this.superCd[team] > SUPER.chargeTime) this.superCd[team] = SUPER.chargeTime;
+    if (kind === 'totem' && this.stormCd[team] > SUPER_STORM.chargeTime) this.stormCd[team] = SUPER_STORM.chargeTime;
     return b;
   }
 
@@ -127,6 +140,9 @@ export class World {
     this.buildingMap.delete(b.id);
     if (b.kind === 'uplink' && !this.buildings.some((o) => o.alive && o.team === b.team && o.kind === 'uplink')) {
       this.superCd[b.team] = 9999;
+    }
+    if (b.kind === 'totem' && !this.buildings.some((o) => o.alive && o.team === b.team && o.kind === 'totem')) {
+      this.stormCd[b.team] = 9999;
     }
     this.events.onEvent?.(`${BUILDING_DEFS[b.kind].name} потерян`, 'warn');
   }
@@ -141,6 +157,8 @@ export class World {
     if (!isActive(b)) return false;
     const bdef = BUILDING_DEFS[b.kind];
     if (!bdef.trains || !bdef.trains.includes(kind)) return false;
+    const fu = FACTION_UNITS[kind];
+    if (fu && this.factions[b.team] !== fu) return false;
     if (b.queue.length >= 5) return false;
     if (this.credits[b.team] < def.cost) return false;
     this.credits[b.team] -= def.cost;
@@ -171,6 +189,7 @@ export class World {
     this.applySeparation();
     this.updateProjectiles(dt);
     this.updateSuper(dt);
+    this.updateMines();
     this.fogTimer += dt;
     if (this.fogTimer >= 0.4) {
       this.fogTimer = 0;
@@ -209,6 +228,21 @@ export class World {
     for (const b of this.buildings) {
       if (b.alive && b.team === TEAM_PLAYER) stamp(b.x, b.z, BUILDING_DEFS[b.kind].sight ?? 15);
     }
+    // Обнаружение стелса: «Тень» видна, только если враг рядом
+    const scratch = this.scratch;
+    for (const u of this.units) {
+      if (!u.alive || !u.stealth) continue;
+      u.detected = false;
+      this.hash.queryRadius(u.x, u.z, DETECT_RADIUS, scratch);
+      for (const id of scratch) {
+        const o = this.unitMap.get(id);
+        // hash отдаёт соседей по клеткам — дистанция нужна точная
+        if (o && o.alive && o.team !== u.team && dist(o.x, o.z, u.x, u.z) <= DETECT_RADIUS) {
+          u.detected = true;
+          break;
+        }
+      }
+    }
     this.fogVersion++;
   }
 
@@ -236,6 +270,17 @@ export class World {
   }
 
   private updateSuper(dt: number): void {
+    // Песчаная буря: заряд тотемов и таймер стихии
+    for (const team of [TEAM_PLAYER, TEAM_ENEMY] as Team[]) {
+      if (this.stormCd[team] <= 9000) this.stormCd[team] -= dt;
+    }
+    if (this.stormTimer > 0) {
+      this.stormTimer -= dt;
+      if (this.stormTimer <= 0) {
+        this.stormTimer = 0;
+        this.events.onEvent?.('Песчаная буря утихла — небо проясняется', 'info');
+      }
+    }
     for (const team of [TEAM_PLAYER, TEAM_ENEMY] as Team[]) {
       if (this.superCd[team] > 9000) continue;
       const before = this.superCd[team];
@@ -269,6 +314,64 @@ export class World {
       const dz = Math.max(0, Math.abs(b.z - z) - (b.h * CELL) / 2);
       if (Math.hypot(dx, dz) < SUPER.radius) this.damageBuilding(b.id, SUPER.damageBuildings);
     }
+  }
+
+  // ── Мины и песчаная буря ─────────────────────────────────────────────
+  dropMine(team: Team, x: number, z: number): boolean {
+    if (this.mines.length >= 160) return false;
+    this.mines.push({ id: nextId++, x, z, team, armed: true });
+    return true;
+  }
+
+  private updateMines(): void {
+    const scratch = this.scratch;
+    for (let i = this.mines.length - 1; i >= 0; i--) {
+      const m = this.mines[i];
+      if (!m.armed) continue;
+      this.hash.queryRadius(m.x, m.z, 4, scratch);
+      let boom = false;
+      for (const id of scratch) {
+        const o = this.unitMap.get(id);
+        if (!o || !o.alive || o.team === m.team || o.kind === 'drone') continue;
+        if (dist(o.x, o.z, m.x, m.z) < 2.0 + o.radius) {
+          boom = true;
+          break;
+        }
+      }
+      if (!boom) continue;
+      this.mines.splice(i, 1);
+      this.events.onDeath?.(m.x, 1, m.z, true);
+      this.events.onHit?.(m.x, 1, m.z);
+      for (const u of this.units) {
+        if (!u.alive || u.team === m.team) continue;
+        if (dist(u.x, u.z, m.x, m.z) < 3.4 + u.radius) this.damageUnit(u.id, 200);
+      }
+      for (const b of this.buildings) {
+        if (!b.alive || b.team === m.team) continue;
+        const dx = Math.max(0, Math.abs(b.x - m.x) - (b.w * CELL) / 2);
+        const dz = Math.max(0, Math.abs(b.z - m.z) - (b.h * CELL) / 2);
+        if (Math.hypot(dx, dz) < 3.4) this.damageBuilding(b.id, 90);
+      }
+    }
+  }
+
+  stormReady(team: Team): boolean {
+    return (
+      this.stormCd[team] <= 0 &&
+      this.buildings.some((b) => b.alive && !b.underConstruction && b.team === team && b.kind === 'totem')
+    );
+  }
+
+  castSandstorm(team: Team): boolean {
+    if (!this.stormReady(team) || this.stormTimer > 0) return false;
+    this.stormTimer = SUPER_STORM.duration;
+    this.stormTeam = team;
+    this.stormCd[team] = SUPER_STORM.cooldown;
+    this.events.onEvent?.(
+      team === TEAM_PLAYER ? 'Песчаная буря поднялась по вашему зову' : 'Противник поднял песчаную бурю!',
+      'warn',
+    );
+    return true;
   }
 
   private rebuildHash(): void {
@@ -320,6 +423,7 @@ export class World {
 
   private updateUnit(u: Unit, dt: number): void {
     u.cooldown = Math.max(0, u.cooldown - dt);
+    if (u.mineCd > 0) u.mineCd -= dt;
     switch (u.state) {
       case 'move':
         if (this.followFlow(u, dt)) u.state = 'idle';
@@ -332,6 +436,14 @@ export class World {
       }
       case 'attack': {
         const t = this.resolveTarget(u);
+        if (t && t.kind === 'unit') {
+          const tu = this.unitMap.get(t.id);
+          if (tu && tu.stealth && !tu.detected) {
+            u.targetUnitId = -1;
+            u.state = 'idle';
+            break;
+          }
+        }
         if (t) this.engage(u, t, dt);
         else u.state = 'idle';
         break;
@@ -358,7 +470,7 @@ export class World {
           this.startHarvest(u);
           break;
         }
-        const take = Math.min(ECON.harvestRate * dt, node.amount, ECON.harvestCapacity - u.carry);
+        const take = Math.min(ECON.harvestRate * FACTIONS[this.factions[u.team]].harvestMult * dt, node.amount, ECON.harvestCapacity - u.carry);
         u.carry += take;
         node.amount -= take;
         if (u.carry >= ECON.harvestCapacity - 0.01 || node.amount <= 0.01) {
@@ -432,7 +544,8 @@ export class World {
     const dz = tz - u.z;
     const d = Math.hypot(dx, dz);
     if (d < 1e-4) return;
-    const step = Math.min(d, u.speed * dt);
+    const stormSlow = this.stormTimer > 0 && u.team !== this.stormTeam ? 0.55 : 1;
+    const step = Math.min(d, u.speed * stormSlow * dt);
     u.x += (dx / d) * step;
     u.z += (dz / d) * step;
     u.angle = Math.atan2(dx, dz);
@@ -473,6 +586,7 @@ export class World {
     for (const id of scratch) {
       const o = this.unitMap.get(id);
       if (!o || !o.alive || o.team === u.team) continue;
+      if (o.stealth && !o.detected) continue;
       const d2 = dist2(u.x, u.z, o.x, o.z);
       if (d2 < bestD) {
         bestD = d2;
@@ -487,6 +601,7 @@ export class World {
     let bestD = range * range;
     for (const o of this.units) {
       if (!o.alive || o.team === team) continue;
+      if (o.stealth && !o.detected) continue;
       const d2 = dist2(x, z, o.x, o.z);
       if (d2 < bestD) {
         bestD = d2;
@@ -519,7 +634,8 @@ export class World {
     if (d <= u.range) {
       u.angle = Math.atan2(t.x - u.x, t.z - u.z);
       if (u.cooldown <= 0 && u.damage > 0) {
-        u.cooldown = 1 / u.fireRate;
+        const stormSlow = this.stormTimer > 0 && u.team !== this.stormTeam ? 1.8 : 1;
+        u.cooldown = (1 / u.fireRate) * stormSlow;
         if (t.kind === 'unit') this.fireProjectile(u.team, u.x, 1.2, u.z, t.id, -1, u.projectileSpeed, u.damage);
         else this.fireProjectile(u.team, u.x, 1.2, u.z, -1, t.id, u.projectileSpeed, u.damage);
         this.events.onShoot?.(u.x, u.z);
@@ -638,6 +754,7 @@ export class World {
       u.flow = null;
       u.targetUnitId = -1;
       u.targetBuildingId = -1;
+      if (u.kind === 'minelayer' && u.mineCd <= 0 && this.dropMine(u.team, u.x, u.z)) u.mineCd = 2.5;
     }
   }
 

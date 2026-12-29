@@ -1,4 +1,4 @@
-import type { BuildingKind, Team, UnitKind } from './types';
+import type { BuildingKind, FactionId, Team, UnitKind } from './types';
 
 // ── Мир ────────────────────────────────────────────────────────────────
 export const CELL = 2; // world units на клетку
@@ -32,6 +32,7 @@ export interface UnitDef {
   sight: number;
   vehicle: boolean;
   canHarvest: boolean;
+  stealth?: boolean; // невидимость, пока враг не подойдёт вплотную
   desc: string;
 }
 
@@ -65,6 +66,18 @@ export const UNIT_DEFS: Record<UnitKind, UnitDef> = {
     hp: 170, speed: 3.0, radius: 1.05, range: 55, damage: 135, fireRate: 0.22,
     projectileSpeed: 42, sight: 62, vehicle: true, canHarvest: false,
     desc: 'Дальнобойная гаубица. Бьёт из-за горизонта — нужен наводчик.',
+  },
+  minelayer: {
+    kind: 'minelayer', name: 'Минёр «Пахарь»', cost: 500, buildTime: 9,
+    hp: 300, speed: 4.2, radius: 1.1, range: 0, damage: 0, fireRate: 0,
+    projectileSpeed: 0, sight: 15, vehicle: true, canHarvest: false,
+    desc: 'Ставит мину на остановке (клавиша S), перезарядка 2.5 с. Только Коалиция.',
+  },
+  stalker: {
+    kind: 'stalker', name: 'Тень', cost: 400, buildTime: 6,
+    hp: 130, speed: 5.6, radius: 0.45, range: 7.5, damage: 19, fireRate: 1.6,
+    projectileSpeed: 55, sight: 14, vehicle: false, canHarvest: false, stealth: true,
+    desc: 'Невидима, пока враг не подойдёт вплотную. Просачивается в тыл. Только Дети бури.',
   },
 };
 
@@ -101,12 +114,12 @@ export const BUILDING_DEFS: Record<BuildingKind, BuildingDef> = {
   },
   barracks: {
     kind: 'barracks', name: 'Казармы', cost: 500, buildTime: 8,
-    hp: 600, w: 3, h: 3, power: -30, trains: ['rifleman', 'drone'],
+    hp: 600, w: 3, h: 3, power: -30, trains: ['rifleman', 'drone', 'stalker'],
     desc: 'Готовит стрелков.',
   },
   factory: {
     kind: 'factory', name: 'Мастерская', cost: 1100, buildTime: 14,
-    hp: 850, w: 4, h: 4, power: -50, trains: ['apc', 'harvester', 'arty'],
+    hp: 850, w: 4, h: 4, power: -50, trains: ['apc', 'harvester', 'arty', 'minelayer'],
     desc: 'Производит бронетехнику и сборщиков.',
   },
   power: {
@@ -125,9 +138,14 @@ export const BUILDING_DEFS: Record<BuildingKind, BuildingDef> = {
     hp: 550, w: 3, h: 3, power: -40, sight: 18,
     desc: 'Связь с орбитой. Открывает «Солнечный удар» — кинетический удар с неба по площади.',
   },
+  totem: {
+    kind: 'totem', name: 'Тотем бури', cost: 1500, buildTime: 16,
+    hp: 500, w: 3, h: 3, power: -30, sight: 16,
+    desc: 'Призывает песчаную бурю: враг тормозит и стреляет хуже. Только Дети бури.',
+  },
 };
 
-export const BUILD_ORDER: BuildingKind[] = ['refinery', 'barracks', 'factory', 'power', 'turret', 'uplink'];
+export const BUILD_ORDER: BuildingKind[] = ['refinery', 'barracks', 'factory', 'power', 'turret', 'uplink', 'totem'];
 
 // ── Экономика ─────────────────────────────────────────────────────────
 export const ECON = {
@@ -148,4 +166,53 @@ export const SUPER = {
   radius: 15, // радиус поражения, world units
   damageUnits: 600,
   damageBuildings: 380,
+};
+
+// ── Песчаная буря (Дети бури): замедление врага и его огня ─────────────
+export const SUPER_STORM = {
+  chargeTime: 120,
+  cooldown: 240,
+  duration: 22, // секунд
+};
+
+export const DETECT_RADIUS = 6; // радиус обнаружения стелса, world units
+
+// ── Фракции ─────────────────────────────────────────────────────────────
+export interface FactionDef {
+  id: FactionId;
+  name: string;
+  desc: string;
+  harvestMult: number; // множитель скорости добычи
+  speedMult: number; // множитель скорости юнитов
+  buildingHpMult: number; // множитель прочности зданий
+  superKind: 'solar' | 'sandstorm' | 'mines';
+}
+
+export const FACTIONS: Record<FactionId, FactionDef> = {
+  helios: {
+    id: 'helios', name: 'ГЕЛИОС',
+    desc: 'ПВК с орбиты. «Солнечный удар» + добыча Светоча на 25% быстрее.',
+    harvestMult: 1.25, speedMult: 1, buildingHpMult: 1, superKind: 'solar',
+  },
+  coalition: {
+    id: 'coalition', name: 'Коалиция',
+    desc: 'Регулярная армия. Минёры, артиллерия и здания на 15% крепче.',
+    harvestMult: 1, speedMult: 1, buildingHpMult: 1.15, superKind: 'mines',
+  },
+  storm: {
+    id: 'storm', name: 'Дети бури',
+    desc: 'Местные. Стелс-«Тени», все юниты на 15% быстрее и песчаная буря.',
+    harvestMult: 1, speedMult: 1.15, buildingHpMult: 1, superKind: 'sandstorm',
+  },
+};
+
+/** Юниты/здания, доступные только одной фракции. */
+export const FACTION_UNITS: Partial<Record<UnitKind, FactionId>> = {
+  minelayer: 'coalition',
+  stalker: 'storm',
+};
+
+export const FACTION_BUILDINGS: Partial<Record<BuildingKind, FactionId>> = {
+  uplink: 'helios',
+  totem: 'storm',
 };
