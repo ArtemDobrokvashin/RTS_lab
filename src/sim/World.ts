@@ -1,0 +1,717 @@
+import { Grid } from './Grid';
+import { FlowField } from './Pathfinding';
+import { SpatialHash, dist, dist2, rand, randInt, clamp } from '../util';
+import {
+  UNIT_DEFS, BUILDING_DEFS, ECON, TEAM_PLAYER, TEAM_ENEMY, MAX_UNITS, MAX_PROJECTILES,
+  CELL, HALF_W, HALF_H,
+} from '../config';
+import type { Unit, Building, ResourceNode, Projectile, UnitKind, BuildingKind, Team } from '../types';
+import { isActive } from '../types';
+
+let nextId = 1;
+
+export interface WorldEvents {
+  onEvent?: (msg: string, kind: 'info' | 'warn' | 'radio') => void;
+  onShoot?: (x: number, z: number) => void;
+  onHit?: (x: number, y: number, z: number) => void;
+  onDeath?: (x: number, y: number, z: number, big: boolean) => void;
+  onDeliver?: (amount: number) => void;
+}
+
+export class World {
+  grid = new Grid();
+  units: Unit[] = [];
+  buildings: Building[] = [];
+  nodes: ResourceNode[] = [];
+  projectiles: Projectile[] = [];
+  rocks: { x: number; z: number; s: number; r: number }[] = [];
+
+  credits: number[] = [ECON.startCredits, ECON.startCredits];
+  powerProduced: number[] = [0, 0];
+  powerConsumed: number[] = [0, 0];
+  time = 0;
+
+  hash = new SpatialHash<number>(10);
+  events: WorldEvents = {};
+
+  private unitMap = new Map<number, Unit>();
+  private buildingMap = new Map<number, Building>();
+  private scratch: number[] = [];
+  private cleanupTimer = 0;
+
+  // ── Спавн ────────────────────────────────────────────────────────────
+  spawnUnit(kind: UnitKind, team: Team, x: number, z: number): Unit {
+    const def = UNIT_DEFS[kind];
+    const u: Unit = {
+      id: nextId++, kind, team, x, z, angle: rand(0, Math.PI * 2),
+      hp: def.hp, maxHp: def.hp, speed: def.speed, radius: def.radius,
+      range: def.range, damage: def.damage, fireRate: def.fireRate,
+      projectileSpeed: def.projectileSpeed, sight: def.sight,
+      state: 'idle', flow: null, flowTx: x, flowTz: z, tx: x, tz: z,
+      targetUnitId: -1, targetBuildingId: -1, nodeId: -1, homeId: -1,
+      cooldown: 0, carry: 0, gatherTimer: 0, selected: false, alive: true, holdPosition: false,
+    };
+    this.units.push(u);
+    this.unitMap.set(u.id, u);
+    return u;
+  }
+
+  areaFree(cx: number, cz: number, w: number, h: number): boolean {
+    for (let i = 0; i < w; i++) {
+      for (let j = 0; j < h; j++) {
+        if (this.grid.isBlocked(cx + i, cz + j)) return false;
+      }
+    }
+    return true;
+  }
+
+  canPlace(kind: BuildingKind, cx: number, cz: number): boolean {
+    const def = BUILDING_DEFS[kind];
+    if (cx < 0 || cz < 0 || cx + def.w > this.grid.w || cz + def.h > this.grid.h) return false;
+    return this.areaFree(cx, cz, def.w, def.h);
+  }
+
+  findFreeArea(cx: number, cz: number, w: number, h: number): { cx: number; cz: number } | null {
+    if (this.areaFree(cx, cz, w, h)) return { cx, cz };
+    for (let r = 1; r < 24; r++) {
+      for (let i = -r; i <= r; i++) {
+        for (let j = -r; j <= r; j++) {
+          if (Math.max(Math.abs(i), Math.abs(j)) !== r) continue;
+          const x = cx + i;
+          const z = cz + j;
+          if (x < 0 || z < 0 || x + w > this.grid.w || z + h > this.grid.h) continue;
+          if (this.areaFree(x, z, w, h)) return { cx: x, cz: z };
+        }
+      }
+    }
+    return null;
+  }
+
+  placeBuilding(kind: BuildingKind, team: Team, cx: number, cz: number, instant = false): Building | null {
+    const def = BUILDING_DEFS[kind];
+    if (!this.canPlace(kind, cx, cz)) return null;
+    const b: Building = {
+      id: nextId++, kind, team, cx, cz, w: def.w, h: def.h,
+      x: (cx + def.w / 2) * CELL - HALF_W,
+      z: (cz + def.h / 2) * CELL - HALF_H,
+      hp: def.hp, maxHp: def.hp,
+      underConstruction: !instant, buildTimer: instant ? 0 : def.buildTime,
+      queue: [], queueTimer: 0, cooldown: 0, angle: 0, selected: false, alive: true,
+    };
+    for (let i = 0; i < def.w; i++) {
+      for (let j = 0; j < def.h; j++) this.grid.setBlocked(cx + i, cz + j, true);
+    }
+    this.buildings.push(b);
+    this.buildingMap.set(b.id, b);
+    return b;
+  }
+
+  destroyBuilding(b: Building): void {
+    if (!b.alive) return;
+    b.alive = false;
+    for (let i = 0; i < b.w; i++) {
+      for (let j = 0; j < b.h; j++) this.grid.setBlocked(b.cx + i, b.cz + j, false);
+    }
+    this.buildingMap.delete(b.id);
+    this.events.onEvent?.(`${BUILDING_DEFS[b.kind].name} потерян`, 'warn');
+  }
+
+  // ── Экономика / производство ────────────────────────────────────────
+  isDeficit(team: Team): boolean {
+    return this.powerProduced[team] < this.powerConsumed[team];
+  }
+
+  queueUnit(b: Building, kind: UnitKind): boolean {
+    const def = UNIT_DEFS[kind];
+    if (!isActive(b)) return false;
+    const bdef = BUILDING_DEFS[b.kind];
+    if (!bdef.trains || !bdef.trains.includes(kind)) return false;
+    if (b.queue.length >= 5) return false;
+    if (this.credits[b.team] < def.cost) return false;
+    this.credits[b.team] -= def.cost;
+    b.queue.push(kind);
+    b.queueTimer = 0;
+    return true;
+  }
+
+  private recomputePower(): void {
+    this.powerProduced = [0, 0];
+    this.powerConsumed = [0, 0];
+    for (const b of this.buildings) {
+      if (!b.alive || b.underConstruction) continue;
+      const p = BUILDING_DEFS[b.kind].power;
+      if (p >= 0) this.powerProduced[b.team] += p;
+      else this.powerConsumed[b.team] += -p;
+    }
+  }
+
+  // ── Обновление ──────────────────────────────────────────────────────
+  update(dt: number): void {
+    this.time += dt;
+    this.recomputePower();
+    this.rebuildHash();
+
+    for (const b of this.buildings) if (b.alive) this.updateBuilding(b, dt);
+    for (const u of this.units) if (u.alive) this.updateUnit(u, dt);
+    this.applySeparation();
+    this.updateProjectiles(dt);
+
+    this.cleanupTimer += dt;
+    if (this.cleanupTimer > 0.5) {
+      this.cleanupTimer = 0;
+      if (this.units.some((u) => !u.alive)) this.units = this.units.filter((u) => u.alive);
+      if (this.buildings.some((b) => !b.alive)) this.buildings = this.buildings.filter((b) => b.alive);
+      if (this.projectiles.some((p) => !p.alive)) this.projectiles = this.projectiles.filter((p) => p.alive);
+    }
+  }
+
+  private rebuildHash(): void {
+    this.hash.clear();
+    for (const u of this.units) {
+      if (u.alive) this.hash.insert(u.id, u.x, u.z);
+    }
+  }
+
+  private updateBuilding(b: Building, dt: number): void {
+    if (b.underConstruction) {
+      b.buildTimer -= dt;
+      if (b.buildTimer <= 0) {
+        b.underConstruction = false;
+        this.events.onEvent?.(`${BUILDING_DEFS[b.kind].name} построен`, 'info');
+      }
+      return;
+    }
+    const def = BUILDING_DEFS[b.kind];
+
+    if (def.trains && b.queue.length > 0) {
+      const kind = b.queue[0];
+      const udef = UNIT_DEFS[kind];
+      const speed = this.isDeficit(b.team) ? 0.5 : 1;
+      b.queueTimer += dt * speed;
+      if (b.queueTimer >= udef.buildTime) {
+        b.queue.shift();
+        b.queueTimer = 0;
+        const pos = this.findSpawnAround(b);
+        const u = this.spawnUnit(kind, b.team, pos.x, pos.z);
+        if (u.kind === 'harvester') this.startHarvest(u);
+        this.events.onEvent?.(`${udef.name} готов`, 'info');
+      }
+    }
+
+    if (def.range && def.damage && def.fireRate) {
+      b.cooldown -= dt;
+      const target = this.nearestEnemyUnit(b.team, b.x, b.z, def.range);
+      if (target) {
+        b.angle = Math.atan2(target.x - b.x, target.z - b.z);
+        if (b.cooldown <= 0) {
+          b.cooldown = 1 / def.fireRate;
+          this.fireProjectile(b.team, b.x, 2.4, b.z, target.id, -1, def.projectileSpeed ?? 70, def.damage);
+          this.events.onShoot?.(b.x, b.z);
+        }
+      }
+    }
+  }
+
+  private updateUnit(u: Unit, dt: number): void {
+    u.cooldown = Math.max(0, u.cooldown - dt);
+    switch (u.state) {
+      case 'move':
+        if (this.followFlow(u, dt)) u.state = 'idle';
+        break;
+      case 'attackmove': {
+        const t = u.damage > 0 ? this.acquireTarget(u) : null;
+        if (t) this.engage(u, { kind: 'unit', id: t.id, x: t.x, z: t.z }, dt);
+        else if (this.followFlow(u, dt)) u.state = 'idle';
+        break;
+      }
+      case 'attack': {
+        const t = this.resolveTarget(u);
+        if (t) this.engage(u, t, dt);
+        else u.state = 'idle';
+        break;
+      }
+      case 'harvest_go': {
+        const node = this.nodes.find((n) => n.id === u.nodeId);
+        if (!node || node.amount <= 0.01) {
+          this.startHarvest(u);
+          break;
+        }
+        u.tx = node.x;
+        u.tz = node.z;
+        if (dist(u.x, u.z, node.x, node.z) < 2.8) {
+          u.state = 'harvest_gather';
+          u.gatherTimer = 0;
+        } else {
+          this.followFlow(u, dt);
+        }
+        break;
+      }
+      case 'harvest_gather': {
+        const node = this.nodes.find((n) => n.id === u.nodeId);
+        if (!node || node.amount <= 0.01) {
+          this.startHarvest(u);
+          break;
+        }
+        const take = Math.min(ECON.harvestRate * dt, node.amount, ECON.harvestCapacity - u.carry);
+        u.carry += take;
+        node.amount -= take;
+        if (u.carry >= ECON.harvestCapacity - 0.01 || node.amount <= 0.01) {
+          u.state = 'harvest_return';
+          if (!this.assignHome(u)) u.state = 'idle';
+        }
+        break;
+      }
+      case 'harvest_return': {
+        const home = this.buildingMap.get(u.homeId);
+        if (!home || !home.alive) {
+          if (!this.assignHome(u)) {
+            u.state = 'idle';
+            break;
+          }
+        }
+        const h = this.buildingMap.get(u.homeId);
+        if (!h) break;
+        u.tx = h.x;
+        u.tz = h.z;
+        const rdx = Math.max(0, Math.abs(u.x - h.x) - (h.w * CELL) / 2);
+        const rdz = Math.max(0, Math.abs(u.z - h.z) - (h.h * CELL) / 2);
+        if (Math.hypot(rdx, rdz) < 2.0) {
+          this.credits[u.team] += u.carry;
+          this.events.onDeliver?.(u.carry);
+          u.carry = 0;
+          this.startHarvest(u);
+        } else {
+          this.followFlow(u, dt);
+        }
+        break;
+      }
+      case 'idle':
+        if (u.damage > 0) {
+          const t = this.acquireTarget(u);
+          if (t) this.engage(u, { kind: 'unit', id: t.id, x: t.x, z: t.z }, dt);
+        }
+        break;
+    }
+  }
+
+  // ── Движение ────────────────────────────────────────────────────────
+  private followFlow(u: Unit, dt: number): boolean {
+    // Пересчёт поля, если цель уехала далеко от той, для которой оно считалось
+    // (иначе устаревшее поле уводит юнита к старой цели — напр., сборщик на обратном пути).
+    if (!u.flow || Math.abs(u.flowTx - u.tx) > 6 || Math.abs(u.flowTz - u.tz) > 6) {
+      u.flow = new FlowField(this.grid);
+      u.flow.compute(u.tx, u.tz);
+      u.flowTx = u.tx;
+      u.flowTz = u.tz;
+    }
+    const next = u.flow.dir(u.x, u.z);
+    if (next) {
+      // Персональный боковой сдвиг путевой точки: ломает симметрию «нос к носу»
+      // в дверных проходах (очередь сборщиков к комбинату, колонны в ущельях).
+      const dx = next.x - u.x;
+      const dz = next.z - u.z;
+      const dl = Math.hypot(dx, dz) || 1;
+      const lane = ((((u.id * 1103515245 + 12345) >>> 0) % 1000) / 1000 - 0.5) * 1.8;
+      this.moveToward(u, next.x + (-dz / dl) * lane, next.z + (dx / dl) * lane, dt);
+    } else this.moveToward(u, u.tx, u.tz, dt);
+    if (dist(u.x, u.z, u.tx, u.tz) < 1.5) {
+      u.flow = null;
+      return true;
+    }
+    return false;
+  }
+
+  private moveToward(u: Unit, tx: number, tz: number, dt: number): void {
+    const dx = tx - u.x;
+    const dz = tz - u.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 1e-4) return;
+    const step = Math.min(d, u.speed * dt);
+    u.x += (dx / d) * step;
+    u.z += (dz / d) * step;
+    u.angle = Math.atan2(dx, dz);
+  }
+
+  private applySeparation(): void {
+    const scratch = this.scratch;
+    for (const u of this.units) {
+      if (!u.alive) continue;
+      this.hash.queryRadius(u.x, u.z, 4, scratch);
+      for (const id of scratch) {
+        if (id === u.id) continue;
+        const o = this.unitMap.get(id);
+        if (!o || !o.alive) continue;
+        const dx = u.x - o.x;
+        const dz = u.z - o.z;
+        const d = Math.hypot(dx, dz);
+        const min = u.radius + o.radius + 0.12;
+        if (d > 1e-4 && d < min) {
+          const push = (min - d) * 0.5;
+          const nx = dx / d;
+          const nz = dz / d;
+          u.x += nx * push;
+          u.z += nz * push;
+          o.x -= nx * push;
+          o.z -= nz * push;
+        }
+      }
+    }
+  }
+
+  // ── Бой ─────────────────────────────────────────────────────────────
+  private acquireTarget(u: Unit): Unit | null {
+    let best: Unit | null = null;
+    let bestD = u.sight * u.sight;
+    const scratch = this.scratch;
+    this.hash.queryRadius(u.x, u.z, u.sight, scratch);
+    for (const id of scratch) {
+      const o = this.unitMap.get(id);
+      if (!o || !o.alive || o.team === u.team) continue;
+      const d2 = dist2(u.x, u.z, o.x, o.z);
+      if (d2 < bestD) {
+        bestD = d2;
+        best = o;
+      }
+    }
+    return best;
+  }
+
+  private nearestEnemyUnit(team: Team, x: number, z: number, range: number): Unit | null {
+    let best: Unit | null = null;
+    let bestD = range * range;
+    for (const o of this.units) {
+      if (!o.alive || o.team === team) continue;
+      const d2 = dist2(x, z, o.x, o.z);
+      if (d2 < bestD) {
+        bestD = d2;
+        best = o;
+      }
+    }
+    return best;
+  }
+
+  private resolveTarget(u: Unit): { kind: 'unit' | 'building'; id: number; x: number; z: number } | null {
+    if (u.targetUnitId >= 0) {
+      const t = this.unitMap.get(u.targetUnitId);
+      if (t && t.alive) return { kind: 'unit', id: t.id, x: t.x, z: t.z };
+      u.targetUnitId = -1;
+    }
+    if (u.targetBuildingId >= 0) {
+      const t = this.buildingMap.get(u.targetBuildingId);
+      if (t && t.alive) return { kind: 'building', id: t.id, x: t.x, z: t.z };
+      u.targetBuildingId = -1;
+    }
+    return null;
+  }
+
+  private engage(
+    u: Unit,
+    t: { kind: 'unit' | 'building'; id: number; x: number; z: number },
+    dt: number,
+  ): void {
+    const d = dist(u.x, u.z, t.x, t.z);
+    if (d <= u.range) {
+      u.angle = Math.atan2(t.x - u.x, t.z - u.z);
+      if (u.cooldown <= 0 && u.damage > 0) {
+        u.cooldown = 1 / u.fireRate;
+        if (t.kind === 'unit') this.fireProjectile(u.team, u.x, 1.2, u.z, t.id, -1, u.projectileSpeed, u.damage);
+        else this.fireProjectile(u.team, u.x, 1.2, u.z, -1, t.id, u.projectileSpeed, u.damage);
+        this.events.onShoot?.(u.x, u.z);
+      }
+    } else {
+      u.tx = t.x;
+      u.tz = t.z;
+      this.followFlow(u, dt);
+    }
+  }
+
+  fireProjectile(
+    team: Team, x: number, y: number, z: number,
+    targetUnitId: number, targetBuildingId: number,
+    speed: number, damage: number,
+  ): void {
+    if (this.projectiles.length >= MAX_PROJECTILES) return;
+    this.projectiles.push({
+      id: nextId++, x, y, z, targetUnitId, targetBuildingId, speed, damage, team, alive: true,
+    });
+  }
+
+  private updateProjectiles(dt: number): void {
+    for (const p of this.projectiles) {
+      if (!p.alive) continue;
+      let tx = 0;
+      let ty = 0;
+      let tz = 0;
+      let ok = false;
+      if (p.targetUnitId >= 0) {
+        const u = this.unitMap.get(p.targetUnitId);
+        if (u && u.alive) {
+          tx = u.x; ty = 1.0; tz = u.z; ok = true;
+        }
+      } else {
+        const b = this.buildingMap.get(p.targetBuildingId);
+        if (b && b.alive) {
+          tx = b.x; ty = 1.6; tz = b.z; ok = true;
+        }
+      }
+      if (!ok) {
+        p.alive = false;
+        continue;
+      }
+      const dx = tx - p.x;
+      const dy = ty - p.y;
+      const dz = tz - p.z;
+      const d = Math.hypot(dx, dy, dz);
+      const step = p.speed * dt;
+      if (d <= step + 0.4) {
+        if (p.targetUnitId >= 0) this.damageUnit(p.targetUnitId, p.damage);
+        else this.damageBuilding(p.targetBuildingId, p.damage);
+        p.alive = false;
+        this.events.onHit?.(tx, ty, tz);
+      } else {
+        p.x += (dx / d) * step;
+        p.y += (dy / d) * step;
+        p.z += (dz / d) * step;
+      }
+    }
+  }
+
+  damageUnit(id: number, dmg: number): void {
+    const u = this.unitMap.get(id);
+    if (!u || !u.alive) return;
+    u.hp -= dmg;
+    if (u.hp <= 0) {
+      u.alive = false;
+      this.unitMap.delete(id);
+      this.events.onDeath?.(u.x, 1, u.z, u.kind !== 'rifleman');
+    }
+  }
+
+  damageBuilding(id: number, dmg: number): void {
+    const b = this.buildingMap.get(id);
+    if (!b || !b.alive) return;
+    b.hp -= dmg;
+    if (b.hp <= 0) {
+      this.events.onDeath?.(b.x, 2, b.z, true);
+      this.destroyBuilding(b);
+    }
+  }
+
+  // ── Приказы ─────────────────────────────────────────────────────────
+  issueMove(units: Unit[], x: number, z: number, attackmove = false): void {
+    const ff = new FlowField(this.grid);
+    ff.compute(x, z);
+    for (const u of units) {
+      if (!u.alive) continue;
+      u.state = attackmove ? 'attackmove' : 'move';
+      u.tx = x;
+      u.tz = z;
+      u.flow = ff;
+      u.flowTx = x;
+      u.flowTz = z;
+      u.targetUnitId = -1;
+      u.targetBuildingId = -1;
+      u.holdPosition = false;
+    }
+  }
+
+  issueAttack(units: Unit[], targetUnitId: number, targetBuildingId: number): void {
+    for (const u of units) {
+      if (!u.alive) continue;
+      u.state = 'attack';
+      u.targetUnitId = targetUnitId;
+      u.targetBuildingId = targetBuildingId;
+      u.flow = null;
+    }
+  }
+
+  stop(units: Unit[]): void {
+    for (const u of units) {
+      if (!u.alive) continue;
+      u.state = 'idle';
+      u.flow = null;
+      u.targetUnitId = -1;
+      u.targetBuildingId = -1;
+    }
+  }
+
+  // ── Выбор / запросы ─────────────────────────────────────────────────
+  pickUnit(x: number, z: number, team?: Team): Unit | null {
+    let best: Unit | null = null;
+    let bestD = Infinity;
+    for (const u of this.units) {
+      if (!u.alive) continue;
+      if (team !== undefined && u.team !== team) continue;
+      const d2 = dist2(x, z, u.x, u.z);
+      const r = Math.max(2.5, u.radius + 1.2);
+      if (d2 < r * r && d2 < bestD) {
+        best = u;
+        bestD = d2;
+      }
+    }
+    return best;
+  }
+
+  pickBuilding(x: number, z: number, team?: Team): Building | null {
+    for (const b of this.buildings) {
+      if (!b.alive) continue;
+      if (team !== undefined && b.team !== team) continue;
+      const hw = (b.w * CELL) / 2;
+      const hh = (b.h * CELL) / 2;
+      if (Math.abs(x - b.x) <= hw && Math.abs(z - b.z) <= hh) return b;
+    }
+    return null;
+  }
+
+  unitsInRect(x1: number, z1: number, x2: number, z2: number, team?: Team): Unit[] {
+    const minX = Math.min(x1, x2);
+    const maxX = Math.max(x1, x2);
+    const minZ = Math.min(z1, z2);
+    const maxZ = Math.max(z1, z2);
+    const out: Unit[] = [];
+    for (const u of this.units) {
+      if (!u.alive) continue;
+      if (team !== undefined && u.team !== team) continue;
+      if (u.x >= minX && u.x <= maxX && u.z >= minZ && u.z <= maxZ) out.push(u);
+    }
+    return out;
+  }
+
+  // ── Добыча ──────────────────────────────────────────────────────────
+  nearestNode(x: number, z: number): ResourceNode | null {
+    let best: ResourceNode | null = null;
+    let bestD = Infinity;
+    for (const n of this.nodes) {
+      if (n.amount <= 0.01) continue;
+      const d2 = dist2(x, z, n.x, n.z);
+      if (d2 < bestD) {
+        bestD = d2;
+        best = n;
+      }
+    }
+    return best;
+  }
+
+  assignHome(u: Unit): boolean {
+    let best: Building | null = null;
+    let bestD = Infinity;
+    for (const b of this.buildings) {
+      if (!b.alive || b.team !== u.team) continue;
+      const def = BUILDING_DEFS[b.kind];
+      if (!def.dropoff) continue;
+      const d2 = dist2(u.x, u.z, b.x, b.z);
+      if (d2 < bestD) {
+        bestD = d2;
+        best = b;
+      }
+    }
+    if (!best) return false;
+    u.homeId = best.id;
+    return true;
+  }
+
+  startHarvest(u: Unit): void {
+    const node = this.nearestNode(u.x, u.z);
+    if (!node) {
+      u.state = 'idle';
+      u.nodeId = -1;
+      return;
+    }
+    if (!this.assignHome(u)) {
+      u.state = 'idle';
+      return;
+    }
+    u.nodeId = node.id;
+    u.tx = node.x;
+    u.tz = node.z;
+    u.state = 'harvest_go';
+  }
+
+  private findSpawnAround(b: Building): { x: number; z: number } {
+    for (let r = 1; r < 10; r++) {
+      for (let i = -r; i <= r; i++) {
+        for (let j = -r; j <= r; j++) {
+          if (Math.max(Math.abs(i), Math.abs(j)) !== r) continue;
+          const cx = b.cx + i;
+          const cz = b.cz + j;
+          if (this.areaFree(cx, cz, 1, 1)) {
+            const w = this.grid.cellToWorld(cx, cz);
+            return { x: w.x + rand(-0.4, 0.4), z: w.z + rand(-0.4, 0.4) };
+          }
+        }
+      }
+    }
+    return { x: b.x, z: b.z + (b.h * CELL) / 2 + 2 };
+  }
+
+  // ── Стартовая расстановка ───────────────────────────────────────────
+  setup(): void {
+    const nodeSpots: [number, number][] = [
+      [-70, 70], [-58, 92], [-84, 58],
+      [70, -70], [58, -92], [84, -58],
+      [0, 0], [24, -18], [-24, 18], [0, 34], [-6, -40], [40, 20], [-40, -20],
+      [52, 48], [-52, -48], [10, 74],
+    ];
+
+    // Скалы
+    const baseP = this.grid.worldToCell(-95, 95);
+    const baseE = this.grid.worldToCell(95, -95);
+    let placed = 0;
+    let guard = 0;
+    while (placed < 60 && guard++ < 4000) {
+      const cx = randInt(10, this.grid.w - 10);
+      const cz = randInt(10, this.grid.h - 10);
+      if (Math.abs(cx - baseP.cx) < 24 && Math.abs(cz - baseP.cz) < 24) continue;
+      if (Math.abs(cx - baseE.cx) < 24 && Math.abs(cz - baseE.cz) < 24) continue;
+      const wpos = this.grid.cellToWorld(cx, cz);
+      if (nodeSpots.some(([nx, nz]) => dist2(nx, nz, wpos.x, wpos.z) < 100)) continue;
+      this.grid.setBlocked(cx, cz, true);
+      this.rocks.push({ x: wpos.x, z: wpos.z, s: rand(0.8, 2.4), r: rand(0, Math.PI) });
+      placed++;
+    }
+
+    // Узлы Светоча
+    for (const [x, z] of nodeSpots) {
+      this.nodes.push({ id: nextId++, x, z, amount: ECON.nodeAmount, maxAmount: ECON.nodeAmount });
+    }
+
+    // Базы
+    this.buildBase(TEAM_PLAYER, baseP.cx, baseP.cz);
+    this.buildBase(TEAM_ENEMY, baseE.cx, baseE.cz);
+  }
+
+  private buildBase(team: Team, cx: number, cz: number): void {
+    const put = (kind: BuildingKind, dx: number, dz: number): Building | null => {
+      const def = BUILDING_DEFS[kind];
+      let px = cx + dx;
+      let pz = cz + dz;
+      if (!this.canPlace(kind, px, pz)) {
+        const f = this.findFreeArea(px, pz, def.w, def.h);
+        if (!f) return null;
+        px = f.cx;
+        pz = f.cz;
+      }
+      return this.placeBuilding(kind, team, px, pz, true);
+    };
+    put('hq', 0, 0);
+    put('refinery', 6, -3);
+    put('power', -5, 6);
+    put('barracks', 3, 6);
+    put('factory', 8, 4);
+    put('turret', -7, -7);
+    put('turret', 9, 9);
+
+    const c = this.grid.cellToWorld(cx, cz);
+    for (let i = 0; i < 4; i++) this.spawnUnit('rifleman', team, c.x + rand(-7, 7), c.z + rand(-7, 7));
+    this.spawnUnit('apc', team, c.x + rand(-8, 8), c.z + rand(6, 10));
+    for (let i = 0; i < 2; i++) {
+      const h = this.spawnUnit('harvester', team, c.x + rand(-6, 6), c.z + rand(6, 10));
+      this.startHarvest(h);
+    }
+  }
+
+  emit(msg: string, kind: 'info' | 'warn' | 'radio' = 'info'): void {
+    this.events.onEvent?.(msg, kind);
+  }
+}
+

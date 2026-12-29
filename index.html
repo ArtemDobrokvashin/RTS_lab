@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Дыхание Песков — RTS</title>
+    <style>
+      :root {
+        --teal: #35d0c0;
+        --teal-dim: #1d6f68;
+        --red: #e0563a;
+        --amber: #e8b34b;
+        --bg: #0c0f0e;
+        --panel: rgba(16, 22, 20, 0.86);
+        --panel-border: rgba(53, 208, 192, 0.28);
+        --text: #d7e3df;
+        --muted: #7f918b;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
+      body {
+        font-family: "Segoe UI", "Roboto Condensed", system-ui, sans-serif;
+        color: var(--text);
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      #app { position: fixed; inset: 0; }
+      #scene { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: 4px;
+        backdrop-filter: blur(3px);
+      }
+
+      /* Верхняя панель */
+      #topbar {
+        position: absolute; top: 0; left: 0; right: 0; height: 42px;
+        display: flex; align-items: center; gap: 18px; padding: 0 14px;
+        font-size: 14px; letter-spacing: 0.4px; z-index: 20;
+        border-radius: 0; border-left: none; border-right: none; border-top: none;
+      }
+      #topbar .res { display: flex; align-items: center; gap: 6px; }
+      #topbar .res b { color: var(--amber); font-weight: 600; }
+      #topbar .res.power b { color: var(--teal); }
+      #topbar .res.units b { color: #cdd8d4; }
+      #topbar .spacer { flex: 1; }
+      #objective { color: var(--amber); font-size: 13px; text-transform: uppercase; letter-spacing: 1px; }
+      #clock { color: var(--muted); font-variant-numeric: tabular-nums; }
+      #mutebtn { cursor: pointer; color: var(--muted); padding: 2px 6px; }
+      #mutebtn:hover { color: var(--teal); }
+
+      /* Лог сообщений / радио */
+      #msglog {
+        position: absolute; top: 54px; left: 12px; width: 340px; z-index: 15;
+        display: flex; flex-direction: column; gap: 4px; pointer-events: none;
+      }
+      .msg {
+        background: var(--panel); border-left: 2px solid var(--teal);
+        padding: 6px 9px; font-size: 12.5px; line-height: 1.35; border-radius: 3px;
+        opacity: 0.95; animation: fade 0.25s ease;
+      }
+      .msg.warn { border-left-color: var(--red); }
+      .msg.radio { border-left-color: var(--amber); color: #efe6cf; }
+      @keyframes fade { from { opacity: 0; transform: translateX(-6px); } to { opacity: 0.95; transform: none; } }
+
+      /* Мини-карта */
+      #minimap-wrap {
+        position: absolute; left: 12px; bottom: 12px; width: 200px; height: 200px; z-index: 18;
+        padding: 3px;
+      }
+      #minimap { display: block; width: 100%; height: 100%; background: #141a17; cursor: crosshair; }
+
+      /* Панель выбора / команд */
+      #selection {
+        position: absolute; left: 224px; bottom: 12px; min-width: 300px; max-width: 520px;
+        padding: 8px 10px; z-index: 18; display: flex; flex-direction: column; gap: 6px;
+      }
+      #sel-title { font-size: 13px; color: var(--teal); text-transform: uppercase; letter-spacing: 1px; }
+      #sel-body { font-size: 12.5px; color: var(--text); line-height: 1.4; }
+      #sel-body .hp { color: var(--amber); }
+      .btnrow { display: flex; flex-wrap: wrap; gap: 5px; }
+      button.cmd {
+        background: rgba(53, 208, 192, 0.1); color: var(--text);
+        border: 1px solid var(--panel-border); border-radius: 3px;
+        padding: 5px 9px; font-size: 12px; cursor: pointer; font-family: inherit;
+      }
+      button.cmd:hover:not(:disabled) { background: rgba(53, 208, 192, 0.28); color: #fff; }
+      button.cmd:disabled { opacity: 0.35; cursor: not-allowed; }
+      button.cmd.active { background: var(--teal); color: #06201d; border-color: var(--teal); }
+      button.cmd .cost { color: var(--amber); margin-left: 4px; }
+      button.cmd:disabled .cost { color: var(--muted); }
+
+      /* Панель строительства */
+      #buildbar {
+        position: absolute; right: 12px; bottom: 12px; z-index: 18;
+        display: flex; gap: 6px; padding: 8px; max-width: 460px; flex-wrap: wrap;
+      }
+
+      #hint {
+        position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+        font-size: 12px; color: var(--muted); z-index: 14; pointer-events: none;
+        text-shadow: 0 1px 2px #000;
+      }
+
+      /* Полноэкранный оверлей (победа/поражение/пауза) */
+      #overlay {
+        position: absolute; inset: 0; z-index: 40; display: none;
+        align-items: center; justify-content: center; flex-direction: column; gap: 14px;
+        background: rgba(6, 9, 8, 0.78); text-align: center;
+      }
+      #overlay.show { display: flex; }
+      #overlay h1 { font-size: 40px; margin: 0; letter-spacing: 3px; text-transform: uppercase; }
+      #overlay.win h1 { color: var(--teal); }
+      #overlay.lose h1 { color: var(--red); }
+      #overlay p { color: var(--muted); max-width: 520px; line-height: 1.5; }
+      #overlay button {
+        background: var(--teal); color: #06201d; border: none; padding: 10px 22px;
+        font-size: 14px; border-radius: 3px; cursor: pointer; font-family: inherit;
+      }
+
+      /* Рамка выделения */
+      #selbox {
+        position: absolute; border: 1px solid var(--teal); background: rgba(53, 208, 192, 0.12);
+        display: none; z-index: 12; pointer-events: none;
+      }
+
+      #loading {
+        position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+        flex-direction: column; gap: 10px; z-index: 50; background: var(--bg);
+      }
+      #loading .bar { width: 220px; height: 3px; background: #1b2422; overflow: hidden; }
+      #loading .bar i { display: block; height: 100%; width: 40%; background: var(--teal); animation: slide 1.1s infinite; }
+      @keyframes slide { 0% { transform: translateX(-100%);} 100% { transform: translateX(300%);} }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene"></canvas>
+
+      <div id="topbar" class="panel">
+        <span class="res">☀ <b id="credits">0</b> Светоч</span>
+        <span class="res power">⚡ <b id="power">0</b></span>
+        <span class="res units">✚ <b id="unitcount">0</b>/<span id="unitcap">0</span></span>
+        <span class="spacer"></span>
+        <span id="objective">Уничтожь штаб противника</span>
+        <span id="clock">00:00</span>
+        <span id="mutebtn" title="Звук (M)">♪</span>
+      </div>
+
+      <div id="msglog"></div>
+
+      <div id="minimap-wrap" class="panel"><canvas id="minimap" width="200" height="200"></canvas></div>
+
+      <div id="selection" class="panel">
+        <div id="sel-title">Ничего не выбрано</div>
+        <div id="sel-body">ЛКМ — выделение, ПКМ — приказ. Потяни рамкой — группа.</div>
+        <div class="btnrow" id="cmdrow"></div>
+      </div>
+
+      <div id="buildbar" class="panel"></div>
+
+      <div id="hint">Стрелки — камера · Q/E — поворот · колесо — зум · A — атака · S — стоп · H — держать · 1–5 — стройка · M — звук</div>
+
+      <div id="selbox"></div>
+
+      <div id="overlay"><h1></h1><p></p><button>Начать заново</button></div>
+
+      <div id="loading"><div>Дыхание Песков</div><div class="bar"><i></i></div></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,208 @@
+import { BUILDING_DEFS, BUILD_ORDER, UNIT_DEFS } from '../config';
+import type { World } from '../sim/World';
+import type { Game } from '../core/Game';
+import type { Building, UnitKind } from '../types';
+import { isActive } from '../types';
+import type { Minimap } from '../core/Minimap';
+
+function el<T extends HTMLElement>(id: string): T {
+  return document.getElementById(id) as T;
+}
+
+export class HUD {
+  private game: Game;
+  private minimap: Minimap;
+
+  private creditsEl = el('credits');
+  private powerEl = el('power');
+  private unitCountEl = el('unitcount');
+  private unitCapEl = el('unitcap');
+  private clockEl = el('clock');
+  private objectiveEl = el('objective');
+  private msglogEl = el('msglog');
+  private selTitleEl = el('sel-title');
+  private selBodyEl = el('sel-body');
+  private cmdRowEl = el('cmdrow');
+  private buildBarEl = el('buildbar');
+  private overlayEl = el('overlay');
+  private muteBtn = el('mutebtn');
+
+  private buildButtons: { kind: string; btn: HTMLButtonElement; cost: number }[] = [];
+  private lastSig = '';
+  private minimapTimer = 0;
+
+  constructor(game: Game) {
+    this.game = game;
+    this.minimap = game.minimap;
+    this.buildBuildBar();
+    this.unitCapEl.textContent = '∞';
+    this.muteBtn.addEventListener('click', () => this.game.toggleMute());
+  }
+
+  private buildBuildBar(): void {
+    this.buildBarEl.innerHTML = '';
+    this.buildButtons = [];
+    BUILD_ORDER.forEach((kind) => {
+      const def = BUILDING_DEFS[kind];
+      const btn = document.createElement('button');
+      btn.className = 'cmd';
+      btn.innerHTML = `${def.name}<span class="cost">${def.cost}</span>`;
+      btn.title = def.desc;
+      btn.addEventListener('click', () => {
+        this.game.audio.ensure();
+        this.game.setBuildMode(kind);
+      });
+      this.buildBarEl.appendChild(btn);
+      this.buildButtons.push({ kind, btn, cost: def.cost });
+    });
+  }
+
+  log(msg: string, kind: 'info' | 'warn' | 'radio' = 'info'): void {
+    const div = document.createElement('div');
+    div.className = 'msg' + (kind === 'warn' ? ' warn' : kind === 'radio' ? ' radio' : '');
+    div.textContent = msg;
+    this.msglogEl.appendChild(div);
+    while (this.msglogEl.children.length > 6) this.msglogEl.removeChild(this.msglogEl.firstChild!);
+    window.setTimeout(() => {
+      if (div.parentElement) div.parentElement.removeChild(div);
+    }, 9000);
+    if (kind === 'radio') this.game.audio.radio();
+  }
+
+  setObjective(text: string): void {
+    this.objectiveEl.textContent = text;
+  }
+
+  showOverlay(win: boolean, text: string): void {
+    this.overlayEl.className = 'show ' + (win ? 'win' : 'lose');
+    const h1 = this.overlayEl.querySelector('h1')!;
+    h1.textContent = win ? 'Победа' : 'Поражение';
+    const p = this.overlayEl.querySelector('p')!;
+    p.textContent = text;
+    const btn = this.overlayEl.querySelector('button')!;
+    btn.onclick = () => window.location.reload();
+  }
+
+  private signature(world: World): string {
+    const b = this.game.selectedBuilding();
+    const us = this.game.selectedUnits();
+    const counts: string[] = [];
+    const map = new Map<string, number>();
+    for (const u of us) map.set(u.kind, (map.get(u.kind) ?? 0) + 1);
+    for (const [k, v] of map) counts.push(`${k}:${v}`);
+    const q = b ? `${b.id}:${b.kind}:${b.queue.length}:${Math.ceil(b.buildTimer)}` : 'none';
+    return `${q}|${counts.join(',')}|${this.game.buildMode}`;
+  }
+
+  update(world: World, dt: number): void {
+    this.creditsEl.textContent = String(Math.floor(world.credits[0]));
+    const net = world.powerProduced[0] - world.powerConsumed[0];
+    this.powerEl.textContent = `${world.powerProduced[0]}/${world.powerConsumed[0]}`;
+    this.powerEl.style.color = net < 0 ? '#e0563a' : '#35d0c0';
+    let count = 0;
+    for (const u of world.units) if (u.alive && u.team === 0) count++;
+    this.unitCountEl.textContent = String(count);
+
+    const t = Math.floor(world.time);
+    const mm = String(Math.floor(t / 60)).padStart(2, '0');
+    const ss = String(t % 60).padStart(2, '0');
+    this.clockEl.textContent = `${mm}:${ss}`;
+
+    this.muteBtn.textContent = this.game.audio.isMuted ? '✕' : '♪';
+
+    for (const b of this.buildButtons) {
+      const active = this.game.buildMode === b.kind;
+      b.btn.classList.toggle('active', active);
+      b.btn.disabled = world.credits[0] < b.cost && !active;
+    }
+
+    const sig = this.signature(world);
+    if (sig !== this.lastSig) {
+      this.lastSig = sig;
+      this.renderSelection(world);
+    }
+
+    this.minimapTimer -= dt;
+    if (this.minimapTimer <= 0) {
+      this.minimapTimer = 0.15;
+      this.minimap.draw(world, this.game.camera.target.x, this.game.camera.target.z);
+    }
+  }
+
+  private renderSelection(world: World): void {
+    this.cmdRowEl.innerHTML = '';
+    const b = this.game.selectedBuilding();
+    const units = this.game.selectedUnits();
+
+    if (b) {
+      const def = BUILDING_DEFS[b.kind];
+      this.selTitleEl.textContent = def.name;
+      const hpFrac = Math.max(0, b.hp / b.maxHp);
+      let status: string;
+      if (b.underConstruction) {
+        const pct = Math.round((1 - b.buildTimer / def.buildTime) * 100);
+        status = `Строительство: ${pct}%`;
+      } else {
+        status = `Прочность: ${Math.ceil(b.hp)} / ${b.maxHp}`;
+      }
+      let queue = '';
+      if (b.queue.length > 0) {
+        queue = ` · Очередь: ${b.queue.map((k) => UNIT_DEFS[k].name).join(', ')}`;
+      }
+      this.selBodyEl.innerHTML = `<span class="hp">${status}</span>${queue}<br><span style="color:#7f918b">${def.desc}</span>`;
+
+      if (def.trains) {
+        for (const kind of def.trains) {
+          const ud = UNIT_DEFS[kind];
+          const btn = document.createElement('button');
+          btn.className = 'cmd';
+          btn.innerHTML = `${ud.name}<span class="cost">${ud.cost}</span>`;
+          btn.title = ud.desc;
+          btn.disabled = world.credits[0] < ud.cost || b.underConstruction;
+          btn.addEventListener('click', () => {
+            this.game.audio.ensure();
+            this.game.queueUnit(b, kind);
+          });
+          this.cmdRowEl.appendChild(btn);
+        }
+      }
+      return;
+    }
+
+    if (units.length > 0) {
+      const map = new Map<UnitKind, number>();
+      let hp = 0;
+      let maxHp = 0;
+      for (const u of units) {
+        map.set(u.kind, (map.get(u.kind) ?? 0) + 1);
+        hp += u.hp;
+        maxHp += u.maxHp;
+      }
+      const parts: string[] = [];
+      for (const [k, v] of map) parts.push(`${UNIT_DEFS[k].name} × ${v}`);
+      this.selTitleEl.textContent = `Отряд: ${units.length}`;
+      this.selBodyEl.innerHTML =
+        `${parts.join(' · ')}<br><span class="hp">Прочность: ${Math.round((hp / Math.max(1, maxHp)) * 100)}%</span>`;
+
+      const stop = document.createElement('button');
+      stop.className = 'cmd';
+      stop.textContent = 'Стоп (S)';
+      stop.addEventListener('click', () => this.game.stopSelected());
+      this.cmdRowEl.appendChild(stop);
+
+      const atk = document.createElement('button');
+      atk.className = 'cmd';
+      atk.textContent = 'Атака (A)';
+      atk.addEventListener('click', () => {
+        this.game.attackMode = true;
+      });
+      this.cmdRowEl.appendChild(atk);
+      return;
+    }
+
+    this.selTitleEl.textContent = 'Ничего не выбрано';
+    this.selBodyEl.textContent = 'ЛКМ — выделение, ПКМ — приказ. Потяни рамкой — группа.';
+  }
+}
+
+export { isActive };
