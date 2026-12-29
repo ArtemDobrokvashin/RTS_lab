@@ -126,6 +126,7 @@ export class Game {
     this.lastDt = dt;
     if (this.over) {
       this.renderer.sync(this.world, dt);
+      this.renderer.setSunFocus(this.camera.target.x, this.camera.target.z);
       this.renderer.render();
       return;
     }
@@ -154,6 +155,7 @@ export class Game {
       this.checkEnd();
     }
     this.renderer.sync(this.world, dt);
+      this.renderer.setSunFocus(this.camera.target.x, this.camera.target.z);
     this.renderer.render();
     this.audio.setStorm(this.world.stormTimer > 0);
     this.hud.update(this.world, dt);

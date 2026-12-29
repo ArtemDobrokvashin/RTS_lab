@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   WORLD_W, WORLD_H, CELL, MAX_UNITS, MAX_PROJECTILES,
   TEAM_COLORS, BUILDING_DEFS, ECON, GRID_W, GRID_H, SUPER,
@@ -12,124 +14,191 @@ import { rand } from '../util';
 const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 0.65, drone: 1.7, arty: 0.55, minelayer: 0.5, stalker: 0.85, saboteur: 0.85, hacker: 0.9, marker: 0.7, bug: 1.5, mortar: 0.55, aegis: 0.6, gunship: 6.5, aa: 0.55 };
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
-function makeGroundTexture(): THREE.CanvasTexture {
-  const size = 2048;
+// ── Процедурные текстуры: детализация поверхностей вместо плоского цвета ──
+function seededRand(seed: number): () => number {
+  let s = seed >>> 0 || 1;
+  return () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+}
+
+function makeSandDetailTexture(): THREE.CanvasTexture {
+  const S = 512;
   const cv = document.createElement('canvas');
-  cv.width = size;
-  cv.height = size;
+  cv.width = cv.height = S;
   const ctx = cv.getContext('2d')!;
-  // Песок: тёплый градиент + крупные биомные пятна (соль, красная меса, базальт)
-  const grad = ctx.createLinearGradient(0, 0, size, size);
-  grad.addColorStop(0, '#b3915d');
-  grad.addColorStop(0.5, '#c2a06a');
-  grad.addColorStop(1, '#a98852');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-  let seed = 987654321;
-  const srand = (): number => {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
-  };
-  const patchCols = ['rgba(232,220,190,0.10)', 'rgba(178,116,74,0.09)', 'rgba(138,110,80,0.08)', 'rgba(214,182,124,0.09)'];
-  for (let i = 0; i < 42; i++) {
-    const x = srand() * size;
-    const y = srand() * size;
-    const r = 120 + srand() * 380;
-    const rg = ctx.createRadialGradient(x, y, 0, x, y, r);
-    rg.addColorStop(0, patchCols[i % patchCols.length]);
-    rg.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = rg;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // Дюны-рябь: короткие дуги света и тени
-  for (let i = 0; i < 900; i++) {
-    const x = srand() * size;
-    const y = srand() * size;
-    const len = 20 + srand() * 70;
-    const a = srand() * Math.PI;
-    ctx.strokeStyle = srand() > 0.5 ? 'rgba(90,64,34,0.07)' : 'rgba(245,225,180,0.07)';
-    ctx.lineWidth = 1.5 + srand() * 2;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.quadraticCurveTo(x + Math.cos(a) * len * 0.5, y + Math.sin(a) * len * 0.5 - 4, x + Math.cos(a) * len, y + Math.sin(a) * len);
-    ctx.stroke();
-  }
-  // Камушки и крошка
-  for (let i = 0; i < 5200; i++) {
-    const x = srand() * size;
-    const y = srand() * size;
-    const r = 1 + srand() * 3.2;
-    ctx.fillStyle = srand() > 0.45 ? 'rgba(84,62,38,0.16)' : 'rgba(240,222,182,0.14)';
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // Трещины сухой почвы
-  ctx.strokeStyle = 'rgba(80,58,32,0.10)';
-  ctx.lineWidth = 1.4;
-  for (let i = 0; i < 60; i++) {
-    let x = srand() * size;
-    let y = srand() * size;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    for (let j = 0; j < 5; j++) {
-      x += (srand() - 0.5) * 60;
-      y += (srand() - 0.5) * 60;
-      ctx.lineTo(x, y);
+  const img = ctx.createImageData(S, S);
+  const rnd = seededRand(1234567);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const ripple = Math.sin((y + 5 * Math.sin(x * 0.0491 + y * 0.0123)) * 0.552) * 0.5 + 0.5;
+      const grain = rnd() * 0.13 - 0.065;
+      const pebble = rnd() > 0.9985 ? -0.32 : 0;
+      let L = 0.83 + ripple * 0.1 + grain + pebble;
+      L = Math.max(0.48, Math.min(1, L));
+      const i = (y * S + x) * 4;
+      img.data[i] = Math.round(255 * L);
+      img.data[i + 1] = Math.round(243 * L);
+      img.data[i + 2] = Math.round(215 * L);
+      img.data[i + 3] = 255;
     }
-    ctx.stroke();
   }
-  // Кратеры с подсвеченным валом
-  for (let i = 0; i < 26; i++) {
-    const x = srand() * size;
-    const y = srand() * size;
-    const r = 8 + srand() * 26;
-    ctx.fillStyle = 'rgba(70,50,28,0.13)';
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(245,225,180,0.16)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(x, y, r, Math.PI * 1.1, Math.PI * 1.7);
-    ctx.stroke();
-  }
-  // Тропы: вытоптанные маршруты между базами и центрами карты
-  ctx.lineCap = 'round';
-  const route = (pts: [number, number][], wdt: number, style: string): void => {
-    ctx.strokeStyle = style;
-    ctx.lineWidth = wdt;
-    ctx.beginPath();
-    pts.forEach(([wx, wz], i) => {
-      const x = (wx + 128) * (size / 256);
-      const y = (wz + 128) * (size / 256);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-  };
-  route([[-95, 95], [-52, 58], [0, 12], [52, -48], [95, -95]], 26, 'rgba(96,70,40,0.10)');
-  route([[-95, 95], [-40, 30], [18, -34], [95, -95]], 18, 'rgba(96,70,40,0.08)');
-  route([[-95, 95], [-70, 10], [-6, -52], [95, -95]], 16, 'rgba(96,70,40,0.07)');
-  const wornSpots: [number, number][] = [[-70, 70], [-58, 92], [-84, 58], [70, -70], [58, -92], [84, -58], [0, 0], [24, -18], [-24, 18], [0, 34], [-6, -40], [40, 20], [-40, -20], [52, 48], [-52, -48], [10, 74]];
-  for (const [wx, wz] of wornSpots) {
-    const x = (wx + 128) * (size / 256);
-    const y = (wz + 128) * (size / 256);
-    const rg = ctx.createRadialGradient(x, y, 0, x, y, 34);
-    rg.addColorStop(0, 'rgba(90,64,34,0.15)');
-    rg.addColorStop(1, 'rgba(90,64,34,0)');
-    ctx.fillStyle = rg;
-    ctx.beginPath();
-    ctx.arc(x, y, 34, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  ctx.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(42, 42);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
   return tex;
 }
+
+function makePanelTexture(): THREE.CanvasTexture {
+  const S = 512;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const ctx = cv.getContext('2d')!;
+  const rnd = seededRand(987654321);
+  ctx.fillStyle = 'rgb(206,206,206)';
+  ctx.fillRect(0, 0, S, S);
+  for (let i = 0; i < 120; i++) {
+    const x = rnd() * S, y = rnd() * S, r = 12 + rnd() * 56;
+    ctx.fillStyle = rnd() > 0.5 ? 'rgba(148,150,148,0.20)' : 'rgba(233,233,230,0.16)';
+    ctx.beginPath();
+    ctx.ellipse(x, y, r, r * (0.45 + rnd() * 0.5), rnd() * 3.14, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (let i = 0; i < 6000; i++) {
+    ctx.fillStyle = rnd() > 0.5 ? 'rgba(60,60,60,0.06)' : 'rgba(255,255,255,0.06)';
+    ctx.fillRect(rnd() * S, rnd() * S, 1.6, 1.6);
+  }
+  ctx.strokeStyle = 'rgba(84,84,84,0.55)';
+  ctx.lineWidth = 2;
+  const vh: number[] = [];
+  for (let i = 0; i < 6; i++) { const y = rnd() * S; vh.push(y); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(S, y); ctx.stroke(); }
+  for (let i = 0; i < 6; i++) { const x = rnd() * S; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, S); ctx.stroke(); }
+  ctx.fillStyle = 'rgba(70,70,70,0.75)';
+  for (const y of vh) for (let x = 8; x < S; x += 18) { ctx.beginPath(); ctx.arc(x, y, 1.6, 0, Math.PI * 2); ctx.fill(); }
+  for (let i = 0; i < 80; i++) {
+    const x = rnd() * S, y = rnd() * S, a = rnd() * Math.PI * 2, l = 4 + rnd() * 22;
+    ctx.strokeStyle = rnd() > 0.5 ? 'rgba(240,240,240,0.28)' : 'rgba(70,70,70,0.28)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); ctx.stroke();
+  }
+  for (let i = 0; i < 24; i++) {
+    const x = rnd() * S, y = rnd() * S * 0.6, h = 40 + rnd() * 110, w = 3 + rnd() * 9;
+    const gr = ctx.createLinearGradient(0, y, 0, y + h);
+    gr.addColorStop(0, 'rgba(122,98,64,0.14)');
+    gr.addColorStop(1, 'rgba(122,98,64,0)');
+    ctx.fillStyle = gr;
+    ctx.fillRect(x, y, w, h);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function makeMetalTexture(): THREE.CanvasTexture {
+  const S = 256;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const ctx = cv.getContext('2d')!;
+  const rnd = seededRand(555777999);
+  ctx.fillStyle = 'rgb(170,165,158)';
+  ctx.fillRect(0, 0, S, S);
+  for (let i = 0; i < 70; i++) {
+    const x = rnd() * S, y = rnd() * S, r = 5 + rnd() * 26;
+    ctx.fillStyle = rnd() > 0.5 ? 'rgba(110,105,98,0.22)' : 'rgba(210,205,198,0.20)';
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+  for (let i = 0; i < 160; i++) {
+    const x = rnd() * S, y = rnd() * S, a = rnd() * Math.PI * 2, l = 3 + rnd() * 18;
+    ctx.strokeStyle = rnd() > 0.55 ? 'rgba(235,232,226,0.35)' : 'rgba(60,56,50,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); ctx.stroke();
+  }
+  for (let i = 0; i < 2500; i++) {
+    ctx.fillStyle = rnd() > 0.5 ? 'rgba(50,46,40,0.08)' : 'rgba(255,255,255,0.07)';
+    ctx.fillRect(rnd() * S, rnd() * S, 1.4, 1.4);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function makeBuildingTexture(): THREE.CanvasTexture {
+  const S = 512;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const ctx = cv.getContext('2d')!;
+  const rnd = seededRand(246802468);
+  ctx.fillStyle = 'rgb(218,215,208)';
+  ctx.fillRect(0, 0, S, S);
+  for (let i = 0; i < 9000; i++) {
+    ctx.fillStyle = rnd() > 0.5 ? 'rgba(90,86,78,0.07)' : 'rgba(255,255,255,0.07)';
+    ctx.fillRect(rnd() * S, rnd() * S, 1.8, 1.8);
+  }
+  ctx.strokeStyle = 'rgba(96,93,86,0.55)';
+  ctx.lineWidth = 2;
+  for (let y = 0; y <= S; y += 86) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(S, y); ctx.stroke(); }
+  for (let row = 0; row < 7; row++) {
+    const off = (row % 2) * 128;
+    for (let x = off; x <= S; x += 256) { ctx.beginPath(); ctx.moveTo(x, row * 86); ctx.lineTo(x, Math.min(S, row * 86 + 86)); ctx.stroke(); }
+  }
+  ctx.fillStyle = 'rgba(80,76,68,0.4)';
+  for (let row = 0; row < 6; row++) for (let x = 32; x < S; x += 64) {
+    ctx.beginPath(); ctx.arc(x + (row % 2) * 32, row * 86 + 43, 2.2, 0, Math.PI * 2); ctx.fill();
+  }
+  for (let i = 0; i < 16; i++) {
+    const x = rnd() * S, y = rnd() * S * 0.7, h = 30 + rnd() * 90;
+    const gr = ctx.createLinearGradient(0, y, 0, y + h);
+    gr.addColorStop(0, 'rgba(152,96,54,0.18)');
+    gr.addColorStop(1, 'rgba(152,96,54,0)');
+    ctx.fillStyle = gr;
+    ctx.fillRect(x, y, 2.5 + rnd() * 4, h);
+  }
+  const gr2 = ctx.createLinearGradient(0, S * 0.55, 0, S);
+  gr2.addColorStop(0, 'rgba(74,64,48,0)');
+  gr2.addColorStop(1, 'rgba(74,64,48,0.34)');
+  ctx.fillStyle = gr2;
+  ctx.fillRect(0, S * 0.55, S, S * 0.45);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+// Скруглённые боксы вместо острых примитивов: ребро ловит свет — модель читается объёмной
+function rbox(w: number, h: number, d: number): THREE.BufferGeometry {
+  const r = Math.max(0.005, Math.min(0.09, Math.min(w, h, d) * 0.32));
+  return new RoundedBoxGeometry(w, h, d, 2, r);
+}
+
+// Цилиндры/сферы юнитов — минимум 14 сегментов: круглое выглядит круглым
+function upgradeSegs(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  if (g instanceof THREE.CylinderGeometry) {
+    const p = g.parameters as unknown as Record<string, number | boolean>;
+    const seg = Math.max(14, (p.radialSegments as number) ?? 8);
+    if (seg === (p.radialSegments as number)) return g;
+    const hs = (p.heightSegments as number) ?? 1;
+    const oe = (p.openEnded as boolean) ?? false;
+    if (p.rTop !== undefined) {
+      return new THREE.CylinderGeometry(p.rTop as number, p.rBottom as number, p.height as number, seg, hs, oe);
+    }
+    return new THREE.ConeGeometry(p.radius as number, p.height as number, seg, hs, oe);
+  }
+  if (g instanceof THREE.SphereGeometry) {
+    const p = g.parameters as unknown as Record<string, number | boolean>;
+    const w = Math.max(16, (p.widthSegments as number) ?? 12);
+    const h = Math.max(12, (p.heightSegments as number) ?? 8);
+    if (w === (p.widthSegments as number) && h === (p.heightSegments as number)) return g;
+    return new THREE.SphereGeometry(p.radius as number, w, h);
+  }
+  return g;
+}
+
 
 class ParticleSystem {
   private cap: number;
@@ -216,6 +285,12 @@ export class Renderer {
   private tuftMesh!: THREE.InstancedMesh;
   private pebbleMesh!: THREE.InstancedMesh;
   private wreckMesh!: THREE.InstancedMesh;
+  private sun!: THREE.DirectionalLight;
+  private sunDir = new THREE.Vector3(80, 120, 45).normalize();
+  private texSand!: THREE.CanvasTexture;
+  private texPanel!: THREE.CanvasTexture;
+  private texMetal!: THREE.CanvasTexture;
+  private texBuilding!: THREE.CanvasTexture;
   private apcTurretMesh!: THREE.InstancedMesh;
   private aaTurretMesh!: THREE.InstancedMesh;
   private rotorMesh!: THREE.InstancedMesh;
@@ -261,6 +336,16 @@ export class Renderer {
     this.renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.4;
+    pmrem.dispose();
+    this.texSand = makeSandDetailTexture();
+    this.texPanel = makePanelTexture();
+    this.texMetal = makeMetalTexture();
+    this.texBuilding = makeBuildingTexture();
 
     this.scene.fog = new THREE.Fog(0xe3c795, 170, 520);
 
@@ -274,13 +359,16 @@ export class Renderer {
         uniforms: {
           top: { value: new THREE.Color(0x6fa8cf) },
           mid: { value: new THREE.Color(0xdcc08d) },
-          bot: { value: new THREE.Color(0xcaa26e) },
+          bot: { value: new THREE.Color(0xe3c795) },
+          sunDir: { value: new THREE.Vector3(80, 120, 45).normalize() },
         },
         vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
         fragmentShader:
-          'varying vec3 vP; uniform vec3 top; uniform vec3 mid; uniform vec3 bot;' +
-          'void main(){ float h = normalize(vP).y;' +
+          'varying vec3 vP; uniform vec3 top; uniform vec3 mid; uniform vec3 bot; uniform vec3 sunDir;' +
+          'void main(){ vec3 dir = normalize(vP); float h = dir.y;' +
           'vec3 c = h > 0.12 ? mix(mid, top, smoothstep(0.12, 0.65, h)) : mix(bot, mid, smoothstep(-0.25, 0.12, h));' +
+          'float sd = max(dot(dir, sunDir), 0.0);' +
+          'c += vec3(1.0, 0.82, 0.55) * (pow(sd, 700.0) * 2.4 + pow(sd, 12.0) * 0.13);' +
           'gl_FragColor = vec4(c, 1.0); }',
       }),
     );
@@ -290,31 +378,90 @@ export class Renderer {
     this.camera.position.set(0, 90, 90);
     this.camera.lookAt(0, 0, 0);
 
-    const hemi = new THREE.HemisphereLight(0xfff3da, 0x8a6f4a, 1.05);
+    const hemi = new THREE.HemisphereLight(0xfff3da, 0x8a6f4a, 0.3);
     this.scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xffe9c4, 1.5);
-    sun.position.set(80, 120, 45);
+    const sun = new THREE.DirectionalLight(0xffe2b0, 2.6);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
-    sun.shadow.camera.left = -170;
-    sun.shadow.camera.right = 170;
-    sun.shadow.camera.top = 170;
-    sun.shadow.camera.bottom = -170;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -75;
+    sun.shadow.camera.right = 75;
+    sun.shadow.camera.top = 75;
+    sun.shadow.camera.bottom = -75;
     sun.shadow.camera.near = 20;
-    sun.shadow.camera.far = 340;
-    sun.shadow.bias = -0.0006;
-    sun.shadow.normalBias = 0.8;
-    sun.shadow.intensity = 0.55;
+    sun.shadow.camera.far = 420;
+    sun.shadow.bias = -0.0002;
+    sun.shadow.normalBias = 0.03;
     sun.shadow.camera.updateProjectionMatrix();
+    this.sun = sun;
     this.scene.add(sun);
-    const fill = new THREE.DirectionalLight(0xbfd4e6, 0.35);
+    this.scene.add(sun.target);
+    this.setSunFocus(0, 0);
+    const fill = new THREE.DirectionalLight(0xbfd4e6, 0.5);
     fill.position.set(-70, 50, -80);
     this.scene.add(fill);
 
-    // Земля
-    const groundMat = new THREE.MeshStandardMaterial({ map: makeGroundTexture(), roughness: 0.95, metalness: 0 });
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_W, WORLD_H), groundMat);
-    ground.rotation.x = -Math.PI / 2;
+    // Земля: вершинные цвета (макровариация, тропы, вытоптанные зоны) x тайлящийся песок
+    const groundGeo = new THREE.PlaneGeometry(WORLD_W, WORLD_H, 160, 160);
+    groundGeo.rotateX(-Math.PI / 2);
+    {
+      const pos = groundGeo.attributes.position;
+      const colors = new Float32Array(pos.count * 3);
+      const hash2 = (ix: number, iz: number): number => {
+        let h = (ix * 374761393 + iz * 668265263) | 0;
+        h = (h ^ (h >> 13)) * 1274126177;
+        return ((h ^ (h >> 16)) >>> 0) / 4294967295;
+      };
+      const vnoise = (x: number, z: number): number => {
+        const ix = Math.floor(x), iz = Math.floor(z);
+        const fx = x - ix, fz = z - iz;
+        const sx = fx * fx * (3 - 2 * fx), sz = fz * fz * (3 - 2 * fz);
+        const a = hash2(ix, iz), b = hash2(ix + 1, iz), c = hash2(ix, iz + 1), d = hash2(ix + 1, iz + 1);
+        return a + (b - a) * sx + (c - a) * sz + (a - b - c + d) * sx * sz;
+      };
+      const distSeg = (px: number, pz: number, ax: number, az: number, bx: number, bz: number): number => {
+        const dx = bx - ax, dz = bz - az;
+        const len2 = dx * dx + dz * dz || 1e-6;
+        let t = ((px - ax) * dx + (pz - az) * dz) / len2;
+        t = Math.max(0, Math.min(1, t));
+        return Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+      };
+      const base = new THREE.Color(0xc7a165);
+      const red = new THREE.Color(0xa97c4c);
+      const dark = new THREE.Color(0x8f6f42);
+      const tmp = new THREE.Color();
+      const routes: [number, number][][] = [
+        [[-95, 95], [-52, 58], [0, 12], [52, -48], [95, -95]],
+        [[-95, 95], [-40, 30], [18, -34], [95, -95]],
+        [[-95, 95], [-70, 10], [-6, -52], [95, -95]],
+      ];
+      const wornSpots: [number, number][] = [[-70, 70], [-58, 92], [-84, 58], [70, -70], [58, -92], [84, -58], [0, 0], [24, -18], [-24, 18], [0, 34], [-6, -40], [40, 20], [-40, -20], [52, 48], [-52, -48], [10, 74]];
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), z = pos.getZ(i);
+        const n1 = vnoise(x * 0.02 + 7, z * 0.02 + 3);
+        const n2 = vnoise(x * 0.11 + 31, z * 0.11 + 17);
+        tmp.copy(base);
+        tmp.lerp(red, Math.max(0, n1 - 0.55) * 1.5);
+        tmp.multiplyScalar(0.9 + n2 * 0.18);
+        let trail = 0;
+        for (const route of routes) {
+          for (let j = 0; j < route.length - 1; j++) {
+            const d = distSeg(x, z, route[j][0], route[j][1], route[j + 1][0], route[j + 1][1]);
+            trail = Math.max(trail, 1 - Math.min(1, d / 3.2));
+          }
+        }
+        if (trail > 0) tmp.lerp(dark, trail * 0.55);
+        for (const [wx, wz] of wornSpots) {
+          const d = Math.hypot(x - wx, z - wz);
+          if (d < 9) tmp.lerp(dark, (1 - d / 9) * 0.4);
+        }
+        colors[i * 3] = tmp.r;
+        colors[i * 3 + 1] = tmp.g;
+        colors[i * 3 + 2] = tmp.b;
+      }
+      groundGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    }
+    const groundMat = new THREE.MeshStandardMaterial({ map: this.texSand, vertexColors: true, roughness: 1, metalness: 0 });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.receiveShadow = true;
     this.scene.add(ground);
 
@@ -338,8 +485,8 @@ export class Renderer {
     this.scene.add(fogPlane);
 
     // Юниты
-    const unitMat = new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.25 });
-    const darkMat = new THREE.MeshStandardMaterial({ color: 0x35302a, roughness: 0.55, metalness: 0.45 });
+    const unitMat = new THREE.MeshStandardMaterial({ map: this.texPanel, roughness: 0.62, metalness: 0.3 });
+    const darkMat = new THREE.MeshStandardMaterial({ map: this.texMetal, color: 0x8a8172, roughness: 0.48, metalness: 0.6 });
 
     // Составные низкополигональные модели: части сливаются в две группы материалов
     // (0 — командный цвет, 1 — тёмный металл/стекло). Силуэт важнее мелочей.
@@ -347,7 +494,7 @@ export class Renderer {
     const part = (
       g: THREE.BufferGeometry, m: 0 | 1, p: [number, number, number],
       r: [number, number, number] = [0, 0, 0], sc?: [number, number, number],
-    ): Part => ({ g, m, p, r, sc });
+    ): Part => ({ g: upgradeSegs(g), m, p, r, sc });
     const buildUnitGeo = (parts: Part[]): THREE.BufferGeometry => {
       const buckets: THREE.BufferGeometry[][] = [[], []];
       for (const pt of parts) {
@@ -376,133 +523,133 @@ export class Renderer {
     const soldierParts = (o: { bulk?: number; hood?: boolean; tanks?: boolean; terminal?: boolean; heavy?: boolean } = {}): Part[] => {
       const b = o.bulk ?? 1;
       const parts: Part[] = [
-        part(new THREE.BoxGeometry(0.2 * b, 0.55, 0.24), 1, [-0.16 * b, -0.58, 0.1], [-0.38, 0, 0.06]),
-        part(new THREE.BoxGeometry(0.2 * b, 0.55, 0.24), 1, [0.16 * b, -0.58, -0.12], [0.3, 0, -0.06]),
-        part(new THREE.BoxGeometry(0.22 * b, 0.12, 0.36), 1, [-0.16 * b, -0.82, 0.26]),
-        part(new THREE.BoxGeometry(0.22 * b, 0.12, 0.36), 1, [0.16 * b, -0.8, -0.05]),
-        part(new THREE.BoxGeometry(0.58 * b, 0.6, 0.36), 0, [0, 0.02, 0], [0.08, 0, 0]),
-        part(new THREE.BoxGeometry(0.64 * b, 0.44, 0.44), 1, [0, 0.06, 0.02], [0.08, 0, 0]),
+        part(rbox(0.2 * b, 0.55, 0.24), 1, [-0.16 * b, -0.58, 0.1], [-0.38, 0, 0.06]),
+        part(rbox(0.2 * b, 0.55, 0.24), 1, [0.16 * b, -0.58, -0.12], [0.3, 0, -0.06]),
+        part(rbox(0.22 * b, 0.12, 0.36), 1, [-0.16 * b, -0.82, 0.26]),
+        part(rbox(0.22 * b, 0.12, 0.36), 1, [0.16 * b, -0.8, -0.05]),
+        part(rbox(0.58 * b, 0.6, 0.36), 0, [0, 0.02, 0], [0.08, 0, 0]),
+        part(rbox(0.64 * b, 0.44, 0.44), 1, [0, 0.06, 0.02], [0.08, 0, 0]),
         part(new THREE.SphereGeometry(0.21, 10, 8), 0, [0, 0.52, 0.02]),
-        part(new THREE.BoxGeometry(0.16 * b, 0.16, 0.5), 0, [-0.3 * b, 0.18, 0.28], [-0.55, 0.25, 0]),
-        part(new THREE.BoxGeometry(0.16 * b, 0.16, 0.5), 0, [0.3 * b, 0.18, 0.28], [-0.55, -0.25, 0]),
+        part(rbox(0.16 * b, 0.16, 0.5), 0, [-0.3 * b, 0.18, 0.28], [-0.55, 0.25, 0]),
+        part(rbox(0.16 * b, 0.16, 0.5), 0, [0.3 * b, 0.18, 0.28], [-0.55, -0.25, 0]),
       ];
       if (o.terminal) {
-        parts.push(part(new THREE.BoxGeometry(0.5, 0.62, 0.28), 0, [0, 0.12, -0.36]));
+        parts.push(part(rbox(0.5, 0.62, 0.28), 0, [0, 0.12, -0.36]));
         parts.push(part(new THREE.CylinderGeometry(0.03, 0.03, 0.7, 5), 1, [0.18, 0.62, -0.36]));
         parts.push(part(new THREE.SphereGeometry(0.07, 8, 6), 1, [0.18, 0.99, -0.36]));
-        parts.push(part(new THREE.BoxGeometry(0.34, 0.1, 0.06), 1, [0, 0.54, 0.21]));
-        parts.push(part(new THREE.BoxGeometry(0.1, 0.14, 0.7), 1, [0.16, 0.3, 0.5], [0.02, 0.12, 0]));
+        parts.push(part(rbox(0.34, 0.1, 0.06), 1, [0, 0.54, 0.21]));
+        parts.push(part(rbox(0.1, 0.14, 0.7), 1, [0.16, 0.3, 0.5], [0.02, 0.12, 0]));
       } else if (o.tanks) {
         parts.push(part(new THREE.CylinderGeometry(0.13, 0.13, 0.55, 8), 0, [-0.16, 0.12, -0.34]));
         parts.push(part(new THREE.CylinderGeometry(0.13, 0.13, 0.55, 8), 0, [0.16, 0.12, -0.34]));
-        parts.push(part(new THREE.BoxGeometry(0.4, 0.3, 0.18), 1, [-0.36, -0.18, 0.05]));
+        parts.push(part(rbox(0.4, 0.3, 0.18), 1, [-0.36, -0.18, 0.05]));
       } else {
-        parts.push(part(new THREE.BoxGeometry(0.42 * b, 0.48, 0.24), 0, [0, 0.05, -0.33]));
+        parts.push(part(rbox(0.42 * b, 0.48, 0.24), 0, [0, 0.05, -0.33]));
       }
       if (o.hood) {
         parts.push(part(new THREE.ConeGeometry(0.3, 0.55, 8), 1, [0, 0.62, -0.02], [0.25, 0, 0]));
         parts.push(part(new THREE.ConeGeometry(0.5, 0.85, 8), 1, [0, -0.05, -0.28], [0.35, 0, 0]));
-        parts.push(part(new THREE.BoxGeometry(0.06, 0.34, 0.1), 1, [-0.34, 0.1, 0.5], [0.9, 0, 0.2]));
-        parts.push(part(new THREE.BoxGeometry(0.06, 0.34, 0.1), 1, [0.34, 0.1, 0.5], [0.9, 0, -0.2]));
+        parts.push(part(rbox(0.06, 0.34, 0.1), 1, [-0.34, 0.1, 0.5], [0.9, 0, 0.2]));
+        parts.push(part(rbox(0.06, 0.34, 0.1), 1, [0.34, 0.1, 0.5], [0.9, 0, -0.2]));
       } else {
         parts.push(part(new THREE.SphereGeometry(0.27, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), 1, [0, 0.56, 0.02]));
       }
       if (o.heavy) {
-        parts.push(part(new THREE.BoxGeometry(0.2, 0.26, 1.15), 1, [0.12, 0.28, 0.62], [0.05, 0, 0]));
+        parts.push(part(rbox(0.2, 0.26, 1.15), 1, [0.12, 0.28, 0.62], [0.05, 0, 0]));
         parts.push(part(new THREE.CylinderGeometry(0.16, 0.16, 0.3, 8), 1, [0.12, 0.14, 0.35], [0, 0, Math.PI / 2]));
       } else if (!o.hood) {
-        parts.push(part(new THREE.BoxGeometry(0.1, 0.16, 0.95), 1, [0.16, 0.3, 0.55], [0.02, 0.12, 0]));
-        parts.push(part(new THREE.BoxGeometry(0.08, 0.22, 0.14), 1, [0.16, 0.16, 0.5]));
+        parts.push(part(rbox(0.1, 0.16, 0.95), 1, [0.16, 0.3, 0.55], [0.02, 0.12, 0]));
+        parts.push(part(rbox(0.08, 0.22, 0.14), 1, [0.16, 0.16, 0.5]));
       }
       return parts;
     };
     const apcGeo = buildUnitGeo([
-      part(new THREE.BoxGeometry(2.0, 0.55, 3.3), 1, [0, -0.3, 0]),
-      part(new THREE.BoxGeometry(1.9, 0.65, 3.1), 0, [0, 0.05, 0]),
-      part(new THREE.BoxGeometry(1.7, 0.3, 0.9), 0, [0, 0.28, 1.4], [-0.45, 0, 0]),
-      part(new THREE.BoxGeometry(0.5, 0.35, 0.9), 0, [-1.02, 0.15, -0.9]),
-      part(new THREE.BoxGeometry(0.5, 0.35, 0.9), 0, [1.02, 0.15, -0.9]),
+      part(rbox(2.0, 0.55, 3.3), 1, [0, -0.3, 0]),
+      part(rbox(1.9, 0.65, 3.1), 0, [0, 0.05, 0]),
+      part(rbox(1.7, 0.3, 0.9), 0, [0, 0.28, 1.4], [-0.45, 0, 0]),
+      part(rbox(0.5, 0.35, 0.9), 0, [-1.02, 0.15, -0.9]),
+      part(rbox(0.5, 0.35, 0.9), 0, [1.02, 0.15, -0.9]),
       ...wheels(1.02, [-1.25, 0, 1.25], 0.44, -0.08),
     ]);
     const harvesterGeo = buildUnitGeo([
-      part(new THREE.BoxGeometry(2.5, 0.6, 3.5), 1, [0, -0.32, 0]),
-      part(new THREE.BoxGeometry(2.4, 0.8, 3.3), 0, [0, 0.15, -0.1]),
-      part(new THREE.BoxGeometry(2.3, 0.75, 0.9), 1, [0, -0.12, 1.95], [0.55, 0, 0]),
+      part(rbox(2.5, 0.6, 3.5), 1, [0, -0.32, 0]),
+      part(rbox(2.4, 0.8, 3.3), 0, [0, 0.15, -0.1]),
+      part(rbox(2.3, 0.75, 0.9), 1, [0, -0.12, 1.95], [0.55, 0, 0]),
       part(new THREE.CylinderGeometry(0.48, 0.48, 2.2, 12), 0, [0, 0.88, -0.6], [Math.PI / 2, 0, 0]),
       part(new THREE.CylinderGeometry(0.14, 0.18, 0.8, 8), 1, [-0.9, 0.95, -1.55]),
-      part(new THREE.BoxGeometry(2.0, 0.45, 1.3), 0, [0, 0.72, 0.95]),
-      part(new THREE.BoxGeometry(1.1, 0.5, 0.08), 1, [0, 0.75, 1.62], [-0.15, 0, 0]),
+      part(rbox(2.0, 0.45, 1.3), 0, [0, 0.72, 0.95]),
+      part(rbox(1.1, 0.5, 0.08), 1, [0, 0.75, 1.62], [-0.15, 0, 0]),
       ...wheels(1.32, [-1.3, 1.3], 0.62, -0.05),
     ]);
     const artyGeo = buildUnitGeo([
-      part(new THREE.BoxGeometry(1.9, 0.55, 3.4), 1, [0, -0.3, 0]),
-      part(new THREE.BoxGeometry(1.8, 0.6, 3.2), 0, [0, 0.12, 0]),
-      part(new THREE.BoxGeometry(1.3, 0.4, 1.6), 0, [0, 0.52, -0.7]),
+      part(rbox(1.9, 0.55, 3.4), 1, [0, -0.3, 0]),
+      part(rbox(1.8, 0.6, 3.2), 0, [0, 0.12, 0]),
+      part(rbox(1.3, 0.4, 1.6), 0, [0, 0.52, -0.7]),
       part(new THREE.CylinderGeometry(0.13, 0.17, 3.4, 10), 1, [0, 1.0, 0.9], [Math.PI / 2 - 0.62, 0, 0]),
-      part(new THREE.BoxGeometry(0.16, 0.9, 0.16), 1, [-0.5, 0.55, 0.45], [0.5, 0, 0.25]),
-      part(new THREE.BoxGeometry(0.16, 0.9, 0.16), 1, [0.5, 0.55, 0.45], [0.5, 0, -0.25]),
+      part(rbox(0.16, 0.9, 0.16), 1, [-0.5, 0.55, 0.45], [0.5, 0, 0.25]),
+      part(rbox(0.16, 0.9, 0.16), 1, [0.5, 0.55, 0.45], [0.5, 0, -0.25]),
       part(new THREE.CylinderGeometry(0.17, 0.17, 0.9, 8), 0, [-0.45, 0.58, -1.35], [Math.PI / 2, 0, 0]),
       part(new THREE.CylinderGeometry(0.17, 0.17, 0.9, 8), 0, [0, 0.58, -1.35], [Math.PI / 2, 0, 0]),
       part(new THREE.CylinderGeometry(0.17, 0.17, 0.9, 8), 0, [0.45, 0.58, -1.35], [Math.PI / 2, 0, 0]),
       ...wheels(0.98, [-1.3, 0, 1.3], 0.42, -0.1),
     ]);
     const minelayerGeo = buildUnitGeo([
-      part(new THREE.BoxGeometry(2.1, 0.6, 3.3), 1, [0, -0.3, 0]),
-      part(new THREE.BoxGeometry(2.0, 0.7, 3.1), 0, [0, 0.18, 0]),
-      part(new THREE.BoxGeometry(1.2, 0.4, 1.2), 0, [0, 0.68, 0.7]),
-      part(new THREE.BoxGeometry(2.0, 1.15, 0.28), 1, [0, 0.5, -1.75], [0.5, 0, 0]),
+      part(rbox(2.1, 0.6, 3.3), 1, [0, -0.3, 0]),
+      part(rbox(2.0, 0.7, 3.1), 0, [0, 0.18, 0]),
+      part(rbox(1.2, 0.4, 1.2), 0, [0, 0.68, 0.7]),
+      part(rbox(2.0, 1.15, 0.28), 1, [0, 0.5, -1.75], [0.5, 0, 0]),
       ...[-0.66, -0.22, 0.22, 0.66].map((x) => part(new THREE.CylinderGeometry(0.24, 0.24, 0.16, 10), 0, [x, 0.68, -1.95], [Math.PI / 2 - 0.5, 0, 0])),
-      part(new THREE.BoxGeometry(2.0, 0.5, 0.5), 1, [0, -0.18, 1.85], [0.65, 0, 0]),
+      part(rbox(2.0, 0.5, 0.5), 1, [0, -0.18, 1.85], [0.65, 0, 0]),
       ...wheels(1.08, [-1.25, 0, 1.25], 0.44, -0.08),
     ]);
     const mortarGeo = buildUnitGeo([
-      part(new THREE.BoxGeometry(1.7, 0.55, 2.7), 1, [0, -0.3, 0]),
-      part(new THREE.BoxGeometry(1.6, 0.6, 2.5), 0, [0, 0.12, 0]),
+      part(rbox(1.7, 0.55, 2.7), 1, [0, -0.3, 0]),
+      part(rbox(1.6, 0.6, 2.5), 0, [0, 0.12, 0]),
       part(new THREE.CylinderGeometry(0.3, 0.37, 1.7, 10), 1, [0, 0.8, 0.25], [Math.PI / 2 - 0.85, 0, 0]),
-      part(new THREE.BoxGeometry(1.1, 0.18, 1.1), 1, [0, 0.48, 0.35], [0.2, 0, 0]),
-      part(new THREE.BoxGeometry(0.55, 0.4, 0.9), 0, [-0.55, 0.52, -0.8]),
-      part(new THREE.BoxGeometry(0.55, 0.4, 0.9), 0, [0.55, 0.52, -0.8]),
+      part(rbox(1.1, 0.18, 1.1), 1, [0, 0.48, 0.35], [0.2, 0, 0]),
+      part(rbox(0.55, 0.4, 0.9), 0, [-0.55, 0.52, -0.8]),
+      part(rbox(0.55, 0.4, 0.9), 0, [0.55, 0.52, -0.8]),
       ...wheels(0.9, [-0.95, 0.95], 0.4, -0.12),
     ]);
     const aaGeo2 = buildUnitGeo([
-      part(new THREE.BoxGeometry(1.95, 0.55, 3.0), 1, [0, -0.3, 0]),
-      part(new THREE.BoxGeometry(1.85, 0.6, 2.9), 0, [0, 0.12, 0]),
+      part(rbox(1.95, 0.55, 3.0), 1, [0, -0.3, 0]),
+      part(rbox(1.85, 0.6, 2.9), 0, [0, 0.12, 0]),
       part(new THREE.CylinderGeometry(0.04, 0.04, 0.8, 5), 1, [-0.7, 0.82, -1.1]),
       ...wheels(1.0, [-1.15, 0, 1.15], 0.43, -0.09),
     ]);
     const gunshipGeo2 = buildUnitGeo([
       part(new THREE.CylinderGeometry(0.34, 0.58, 3.4, 10), 0, [0, 0, -0.2], [Math.PI / 2, 0, 0]),
       part(new THREE.SphereGeometry(0.5, 10, 8), 1, [0, 0.18, 1.35], [0, 0, 0], [1, 0.75, 1.35]),
-      part(new THREE.BoxGeometry(3.2, 0.14, 0.95), 0, [0, 0.05, 0.35]),
+      part(rbox(3.2, 0.14, 0.95), 0, [0, 0.05, 0.35]),
       part(new THREE.CylinderGeometry(0.2, 0.2, 1.9, 8), 1, [-1.4, -0.32, 0.4], [Math.PI / 2, 0, 0]),
       part(new THREE.CylinderGeometry(0.2, 0.2, 1.9, 8), 1, [1.4, -0.32, 0.4], [Math.PI / 2, 0, 0]),
       part(new THREE.ConeGeometry(0.2, 0.55, 8), 1, [-1.4, -0.32, 1.55], [Math.PI / 2, 0, 0]),
       part(new THREE.ConeGeometry(0.2, 0.55, 8), 1, [1.4, -0.32, 1.55], [Math.PI / 2, 0, 0]),
-      part(new THREE.BoxGeometry(0.14, 1.0, 0.85), 0, [0, 0.55, -2.15]),
-      part(new THREE.BoxGeometry(1.5, 0.12, 0.5), 0, [0, 0.25, -2.2]),
-      part(new THREE.BoxGeometry(0.08, 0.9, 0.3), 1, [0.12, 0.55, -2.35], [0, 0, 0.5]),
+      part(rbox(0.14, 1.0, 0.85), 0, [0, 0.55, -2.15]),
+      part(rbox(1.5, 0.12, 0.5), 0, [0, 0.25, -2.2]),
+      part(rbox(0.08, 0.9, 0.3), 1, [0.12, 0.55, -2.35], [0, 0, 0.5]),
       part(new THREE.CylinderGeometry(0.16, 0.16, 0.5, 8), 1, [0, 0.85, 0.1]),
-      part(new THREE.BoxGeometry(0.12, 0.12, 2.2), 1, [-0.75, -0.95, 0.2]),
-      part(new THREE.BoxGeometry(0.12, 0.12, 2.2), 1, [0.75, -0.95, 0.2]),
-      part(new THREE.BoxGeometry(0.12, 0.9, 0.12), 1, [-0.75, -0.5, 0.9]),
-      part(new THREE.BoxGeometry(0.12, 0.9, 0.12), 1, [0.75, -0.5, 0.9]),
-      part(new THREE.BoxGeometry(0.12, 0.9, 0.12), 1, [-0.75, -0.5, -0.5]),
-      part(new THREE.BoxGeometry(0.12, 0.9, 0.12), 1, [0.75, -0.5, -0.5]),
+      part(rbox(0.12, 0.12, 2.2), 1, [-0.75, -0.95, 0.2]),
+      part(rbox(0.12, 0.12, 2.2), 1, [0.75, -0.95, 0.2]),
+      part(rbox(0.12, 0.9, 0.12), 1, [-0.75, -0.5, 0.9]),
+      part(rbox(0.12, 0.9, 0.12), 1, [0.75, -0.5, 0.9]),
+      part(rbox(0.12, 0.9, 0.12), 1, [-0.75, -0.5, -0.5]),
+      part(rbox(0.12, 0.9, 0.12), 1, [0.75, -0.5, -0.5]),
       part(new THREE.SphereGeometry(0.26, 8, 6), 1, [0, -0.42, 1.55]),
     ]);
     const droneGeo2 = buildUnitGeo([
       part(new THREE.OctahedronGeometry(0.62, 0), 0, [0, 0, 0], [0, 0, 0], [1, 0.55, 1.45]),
       part(new THREE.SphereGeometry(0.17, 8, 6), 1, [0, -0.12, 0.62]),
-      part(new THREE.BoxGeometry(0.1, 0.1, 0.5), 1, [0.3, -0.25, 0.35], [0.3, 0.2, 0]),
-      part(new THREE.BoxGeometry(0.1, 0.1, 0.5), 1, [-0.3, -0.25, 0.35], [0.3, -0.2, 0]),
+      part(rbox(0.1, 0.1, 0.5), 1, [0.3, -0.25, 0.35], [0.3, 0.2, 0]),
+      part(rbox(0.1, 0.1, 0.5), 1, [-0.3, -0.25, 0.35], [0.3, -0.2, 0]),
     ]);
     const bugGeo2 = buildUnitGeo([
       part(new THREE.OctahedronGeometry(0.42, 0), 0, [0, 0, 0], [0, 0, 0], [1, 0.6, 1.35]),
       part(new THREE.SphereGeometry(0.13, 8, 6), 1, [0, 0.05, 0.48]),
-      ...[-1, 1].flatMap((sx) => [0.35, 0, -0.35].map((z) => part(new THREE.BoxGeometry(0.55, 0.07, 0.07), 1, [sx * 0.45, -0.18, z], [0, sx * 0.5, sx * -0.5]))),
+      ...[-1, 1].flatMap((sx) => [0.35, 0, -0.35].map((z) => part(rbox(0.55, 0.07, 0.07), 1, [sx * 0.45, -0.18, z], [0, sx * 0.5, sx * -0.5]))),
     ]);
     const markerGeo = buildUnitGeo([
-      part(new THREE.BoxGeometry(0.85, 0.9, 0.8), 0, [0, 0.3, 0]),
+      part(rbox(0.85, 0.9, 0.8), 0, [0, 0.3, 0]),
       part(new THREE.CylinderGeometry(0.3, 0.34, 0.4, 10), 1, [0, 0.38, 0.5], [Math.PI / 2, 0, 0]),
       part(new THREE.CylinderGeometry(0.05, 0.05, 0.9, 5), 1, [0.32, 1.05, -0.2], [0, 0, -0.15]),
       part(new THREE.SphereGeometry(0.09, 8, 6), 1, [0.39, 1.5, -0.2]),
@@ -513,7 +660,7 @@ export class Renderer {
       part(new THREE.CylinderGeometry(1.3, 1.45, 0.35, 10), 1, [0, -0.38, 0]),
       ...[0, 1, 2, 3].map((i) => {
         const a = (i / 4) * Math.PI * 2 + 0.4;
-        return part(new THREE.BoxGeometry(0.22, 0.8, 0.22), 1, [Math.cos(a) * 1.15, -0.05, Math.sin(a) * 1.15]);
+        return part(rbox(0.22, 0.8, 0.22), 1, [Math.cos(a) * 1.15, -0.05, Math.sin(a) * 1.15]);
       }),
       part(new THREE.SphereGeometry(0.3, 10, 8), 1, [0, 1.12, 0]),
     ]);
@@ -555,6 +702,7 @@ export class Renderer {
       const m = this.unitMeshes[k];
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       m.frustumCulled = false;
+      m.castShadow = true;
       this.scene.add(m);
     }
 
@@ -592,7 +740,7 @@ export class Renderer {
     this.towerMesh.frustumCulled = false;
     this.scene.add(this.towerMesh);
     this.towerCapMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(3.6, 0.55, 3.6),
+      rbox(3.6, 0.55, 3.6),
       new THREE.MeshStandardMaterial({ roughness: 0.7, metalness: 0.1 }),
       16,
     );
@@ -666,7 +814,7 @@ export class Renderer {
     this.pebbleMesh.frustumCulled = false;
     this.scene.add(this.pebbleMesh);
     this.wreckMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(3.2, 1.0, 1.7),
+      rbox(3.2, 1.0, 1.7),
       new THREE.MeshStandardMaterial({ color: 0x4a4238, roughness: 0.9, metalness: 0.3 }),
       8,
     );
@@ -676,21 +824,22 @@ export class Renderer {
 
     // Вращающиеся башни БТР и «Скорпиона» — отдельные инстансы за прицелом юнита
     const apcTurretGeo = buildUnitGeo([
-      part(new THREE.BoxGeometry(1.15, 0.45, 1.5), 0, [0, 0, 0]),
+      part(rbox(1.15, 0.45, 1.5), 0, [0, 0, 0]),
       part(new THREE.CylinderGeometry(0.09, 0.11, 1.7, 8), 1, [0, 0.08, 1.2], [Math.PI / 2, 0, 0]),
-      part(new THREE.BoxGeometry(0.7, 0.18, 0.7), 1, [0, 0.3, -0.35]),
+      part(rbox(0.7, 0.18, 0.7), 1, [0, 0.3, -0.35]),
     ]);
     const aaTurretGeo = buildUnitGeo([
-      part(new THREE.BoxGeometry(1.5, 0.5, 1.3), 0, [0, 0, 0]),
+      part(rbox(1.5, 0.5, 1.3), 0, [0, 0, 0]),
       part(new THREE.CylinderGeometry(0.07, 0.07, 1.9, 6), 1, [-0.3, 0.12, 0.95], [Math.PI / 2, 0, 0]),
       part(new THREE.CylinderGeometry(0.07, 0.07, 1.9, 6), 1, [0.3, 0.12, 0.95], [Math.PI / 2, 0, 0]),
-      part(new THREE.BoxGeometry(0.9, 0.16, 0.6), 1, [0, 0.38, -0.45], [-0.3, 0, 0]),
+      part(rbox(0.9, 0.16, 0.6), 1, [0, 0.38, -0.45], [-0.3, 0, 0]),
     ]);
     this.apcTurretMesh = new THREE.InstancedMesh(apcTurretGeo, [unitMat, darkMat], MAX_UNITS);
     this.aaTurretMesh = new THREE.InstancedMesh(aaTurretGeo, [unitMat, darkMat], MAX_UNITS);
     for (const tm of [this.apcTurretMesh, this.aaTurretMesh]) {
       tm.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       tm.frustumCulled = false;
+      tm.castShadow = true;
       this.scene.add(tm);
       // Слоты по id юнита: до первого появления всё прячем нулевой матрицей
       const zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -700,8 +849,8 @@ export class Renderer {
 
     // Спиннинг роторов: один инстанс на летающий юнит (крест лопастей)
     const rotorGeo = mergeGeometries([
-      new THREE.BoxGeometry(3.9, 0.06, 0.3).toNonIndexed(),
-      new THREE.BoxGeometry(0.3, 0.06, 3.9).toNonIndexed(),
+      rbox(3.9, 0.06, 0.3).toNonIndexed(),
+      rbox(0.3, 0.06, 3.9).toNonIndexed(),
     ])!;
     this.rotorMesh = new THREE.InstancedMesh(
       rotorGeo,
@@ -710,12 +859,13 @@ export class Renderer {
     );
     this.rotorMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.rotorMesh.frustumCulled = false;
+    this.rotorMesh.castShadow = true;
     this.rotorMesh.count = 0;
     this.scene.add(this.rotorMesh);
 
     // Ящики и ржавые бочки — следы лагерей (раскладка в buildStatic)
     this.crateMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.95, 0.95, 0.95),
+      rbox(0.95, 0.95, 0.95),
       new THREE.MeshStandardMaterial({ color: 0x8a6b45, roughness: 0.95 }),
       64,
     );
@@ -733,7 +883,7 @@ export class Renderer {
 
     // Обломки после гибели техники — живут несколько секунд на поле боя
     this.debrisMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.5, 0.5, 0.5),
+      rbox(0.5, 0.5, 0.5),
       new THREE.MeshStandardMaterial({ color: 0x3d362e, roughness: 0.8, metalness: 0.35 }),
       240,
     );
@@ -1008,6 +1158,14 @@ export class Renderer {
   }
 
   // ── Синхронизация с миром ───────────────────────────────────────────
+  setSunFocus(x: number, z: number): void {
+    const sx = Math.round(x / 2) * 2;
+    const sz = Math.round(z / 2) * 2;
+    this.sun.position.set(sx + this.sunDir.x * 170, this.sunDir.y * 170, sz + this.sunDir.z * 170);
+    this.sun.target.position.set(sx, 0, sz);
+    this.sun.target.updateMatrixWorld();
+  }
+
   sync(world: World, dt: number): void {
     const d = this.dummy;
 
@@ -1352,14 +1510,14 @@ export class Renderer {
     const pal = PAL[faction];
     const wallC = new THREE.Color(pal.wall);
     const roofC = new THREE.Color(pal.roof);
-    const mat = new THREE.MeshStandardMaterial({ color: wallC, roughness: 0.75, metalness: 0.15 });
+    const mat = new THREE.MeshStandardMaterial({ map: this.texBuilding, color: wallC, roughness: 0.85, metalness: 0.05 });
     if (kind !== 'trench') {
-      const body = new THREE.Mesh(new THREE.BoxGeometry(w * 0.92, 2.6, h * 0.92), mat);
+      const body = new THREE.Mesh(rbox(w * 0.92, 2.6, h * 0.92), mat);
       body.position.y = 1.3;
       g.add(body);
       const roof = new THREE.Mesh(
-        new THREE.BoxGeometry(w * 0.62, 0.7, h * 0.62),
-        new THREE.MeshStandardMaterial({ color: roofC, roughness: 0.85 }),
+        rbox(w * 0.62, 0.7, h * 0.62),
+        new THREE.MeshStandardMaterial({ map: this.texBuilding, color: roofC, roughness: 0.95, metalness: 0 }),
       );
       roof.position.y = 2.9;
       g.add(roof);
@@ -1368,27 +1526,27 @@ export class Renderer {
       const winMat = new THREE.MeshBasicMaterial({ color: pal.glow });
       const nWin = Math.max(2, Math.floor(w / 2.2));
       for (let i = 0; i < nWin; i++) {
-        const win = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.55, 0.12), winMat);
+        const win = new THREE.Mesh(rbox(0.7, 0.55, 0.12), winMat);
         win.position.set(-w * 0.32 + (i * w * 0.64) / Math.max(1, nWin - 1), 1.7, h * 0.47);
         g.add(win);
       }
-      const pipeMat = new THREE.MeshStandardMaterial({ color: 0x3a352f, roughness: 0.5, metalness: 0.6 });
+      const pipeMat = new THREE.MeshStandardMaterial({ map: this.texMetal, color: 0x8a8378, roughness: 0.45, metalness: 0.65 });
       const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, w * 0.8, 6), pipeMat);
       pipe.rotation.z = Math.PI / 2;
       pipe.position.set(0, 0.7, h * 0.48);
       g.add(pipe);
-      const door = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.6, 0.1), pipeMat);
+      const door = new THREE.Mesh(rbox(1.1, 1.6, 0.1), pipeMat);
       door.position.set(w * 0.22, 0.8, h * 0.47);
       g.add(door);
       for (let i = 0; i < 3; i++) {
-        const vent = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.4, 0.1), pipeMat);
+        const vent = new THREE.Mesh(rbox(0.55, 0.4, 0.1), pipeMat);
         vent.position.set(-w * 0.3 + i * w * 0.3, 2.25, h * 0.47);
         g.add(vent);
       }
-      const trimMat = new THREE.MeshStandardMaterial({ color: pal.trim, roughness: 0.6, metalness: 0.3 });
+      const trimMat = new THREE.MeshStandardMaterial({ map: this.texMetal, color: pal.trim, roughness: 0.5, metalness: 0.5 });
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
-          const spire = new THREE.Mesh(new THREE.BoxGeometry(0.5, 3.6, 0.5), trimMat);
+          const spire = new THREE.Mesh(rbox(0.5, 3.6, 0.5), trimMat);
           spire.position.set(sx * w * 0.44, 1.8, sz * h * 0.44);
           g.add(spire);
         }
@@ -1485,7 +1643,7 @@ export class Renderer {
       let ts = 1.15;
       for (let i = 0; i < 4; i++) {
         const tier = new THREE.Mesh(
-          new THREE.BoxGeometry(w * 0.5 * ts, 1.1, h * 0.5 * ts),
+          rbox(w * 0.5 * ts, 1.1, h * 0.5 * ts),
           new THREE.MeshStandardMaterial({ color: 0x8a6b4a, roughness: 0.9 }),
         );
         tier.position.y = ty;
@@ -1504,7 +1662,7 @@ export class Renderer {
       // Мешки с песком по периметру — низкий вал вместо корпуса
       const rimMat = new THREE.MeshStandardMaterial({ color: 0xa8905e, roughness: 1 });
       const mkWall = (x: number, z: number, ww: number, dd: number): void => {
-        const wall = new THREE.Mesh(new THREE.BoxGeometry(ww, 0.9, dd), rimMat);
+        const wall = new THREE.Mesh(rbox(ww, 0.9, dd), rimMat);
         wall.position.set(x, 0.45, z);
         g.add(wall);
       };
