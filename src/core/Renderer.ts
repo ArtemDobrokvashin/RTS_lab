@@ -5,7 +5,7 @@ import {
   TEAM_COLORS, BUILDING_DEFS, ECON, GRID_W, GRID_H, SUPER,
 } from '../config';
 import type { World } from '../sim/World';
-import type { Unit, Building, UnitKind, BuildingKind, Team } from '../types';
+import type { Unit, Building, UnitKind, BuildingKind, Team, FactionId } from '../types';
 import { isActive } from '../types';
 import { rand } from '../util';
 
@@ -13,55 +13,92 @@ const UNIT_Y: Record<UnitKind, number> = { rifleman: 0.85, apc: 0.5, harvester: 
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
 function makeGroundTexture(): THREE.CanvasTexture {
-  const size = 1024;
+  const size = 2048;
   const cv = document.createElement('canvas');
   cv.width = size;
   cv.height = size;
   const ctx = cv.getContext('2d')!;
-  // песок
+  // Песок: тёплый градиент + крупные биомные пятна (соль, красная меса, базальт)
   const grad = ctx.createLinearGradient(0, 0, size, size);
-  grad.addColorStop(0, '#b3915d');
-  grad.addColorStop(0.5, '#c2a06a');
-  grad.addColorStop(1, '#a98852');
+  grad.addColorStop(0, '#bd9862');
+  grad.addColorStop(0.5, '#c8a76e');
+  grad.addColorStop(1, '#b28a58');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
-  // пятна
+  let seed = 987654321;
+  const srand = (): number => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const patchCols = ['rgba(232,220,190,0.20)', 'rgba(178,116,74,0.18)', 'rgba(138,110,80,0.16)', 'rgba(214,182,124,0.18)'];
+  for (let i = 0; i < 42; i++) {
+    const x = srand() * size;
+    const y = srand() * size;
+    const r = 120 + srand() * 380;
+    const rg = ctx.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, patchCols[i % patchCols.length]);
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Дюны-рябь: короткие дуги света и тени
   for (let i = 0; i < 900; i++) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    const r = 4 + Math.random() * 26;
-    ctx.fillStyle = `rgba(${90 + Math.random() * 60 | 0}, ${70 + Math.random() * 50 | 0}, ${40 + Math.random() * 30 | 0}, ${0.05 + Math.random() * 0.1})`;
+    const x = srand() * size;
+    const y = srand() * size;
+    const len = 20 + srand() * 70;
+    const a = srand() * Math.PI;
+    ctx.strokeStyle = srand() > 0.5 ? 'rgba(90,64,34,0.10)' : 'rgba(245,225,180,0.10)';
+    ctx.lineWidth = 1.5 + srand() * 2;
     ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // кратеры
-  for (let i = 0; i < 40; i++) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    const r = 6 + Math.random() * 18;
-    ctx.fillStyle = 'rgba(60,45,30,0.18)';
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // сетка
-  ctx.strokeStyle = 'rgba(70,55,35,0.22)';
-  ctx.lineWidth = 1;
-  const step = size / 128;
-  for (let i = 0; i <= 128; i++) {
-    ctx.beginPath();
-    ctx.moveTo(i * step, 0);
-    ctx.lineTo(i * step, size);
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + Math.cos(a) * len * 0.5, y + Math.sin(a) * len * 0.5 - 4, x + Math.cos(a) * len, y + Math.sin(a) * len);
     ctx.stroke();
+  }
+  // Камушки и крошка
+  for (let i = 0; i < 5200; i++) {
+    const x = srand() * size;
+    const y = srand() * size;
+    const r = 1 + srand() * 3.2;
+    ctx.fillStyle = srand() > 0.45 ? 'rgba(84,62,38,0.25)' : 'rgba(240,222,182,0.22)';
     ctx.beginPath();
-    ctx.moveTo(0, i * step);
-    ctx.lineTo(size, i * step);
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Трещины сухой почвы
+  ctx.strokeStyle = 'rgba(80,58,32,0.16)';
+  ctx.lineWidth = 1.4;
+  for (let i = 0; i < 60; i++) {
+    let x = srand() * size;
+    let y = srand() * size;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    for (let j = 0; j < 5; j++) {
+      x += (srand() - 0.5) * 60;
+      y += (srand() - 0.5) * 60;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  // Кратеры с подсвеченным валом
+  for (let i = 0; i < 26; i++) {
+    const x = srand() * size;
+    const y = srand() * size;
+    const r = 8 + srand() * 26;
+    ctx.fillStyle = 'rgba(70,50,28,0.20)';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(245,225,180,0.16)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, r, Math.PI * 1.1, Math.PI * 1.7);
     ctx.stroke();
   }
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
   return tex;
 }
 
@@ -75,7 +112,7 @@ class ParticleSystem {
   private points: THREE.Points;
   private cursor = 0;
 
-  constructor(cap: number) {
+  constructor(cap: number, blending: THREE.Blending = THREE.AdditiveBlending, size = 0.75, opacity = 0.95) {
     this.cap = cap;
     this.pos = new Float32Array(cap * 3);
     this.col = new Float32Array(cap * 3);
@@ -86,8 +123,8 @@ class ParticleSystem {
     this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
     this.geo.setAttribute('color', new THREE.BufferAttribute(this.col, 3));
     const mat = new THREE.PointsMaterial({
-      size: 0.75, vertexColors: true, transparent: true, opacity: 0.95,
-      blending: THREE.AdditiveBlending, depthWrite: false,
+      size, vertexColors: true, transparent: true, opacity,
+      blending, depthWrite: false,
     });
     this.points = new THREE.Points(this.geo, mat);
     this.points.frustumCulled = false;
@@ -147,6 +184,10 @@ export class Renderer {
   private projMesh: THREE.InstancedMesh;
   private nodeMesh: THREE.InstancedMesh;
   private rockMesh: THREE.InstancedMesh;
+  private tuftMesh!: THREE.InstancedMesh;
+  private pebbleMesh!: THREE.InstancedMesh;
+  private wreckMesh!: THREE.InstancedMesh;
+  private oasisGroup: THREE.Group | null = null;
   private mineMesh!: THREE.InstancedMesh;
   private mineShown = 0;
   private markerMesh!: THREE.InstancedMesh;
@@ -158,6 +199,7 @@ export class Renderer {
   private dustTimer = 0;
   private buildingMeshes = new Map<number, THREE.Group>();
   private particles: ParticleSystem;
+  private smoke: ParticleSystem;
   private ringCount = 0;
   private barCount = 0;
   private projCount = 0;
@@ -180,24 +222,60 @@ export class Renderer {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    this.scene.background = new THREE.Color(0xc9b489);
-    this.scene.fog = new THREE.Fog(0xc9b489, 150, 420);
+    this.scene.fog = new THREE.Fog(0xe3c795, 170, 520);
+
+    // Небо: градиентная сфера (тёплый горизонт → высь), туман совпадает с горизонтом
+    const sky = new THREE.Mesh(
+      new THREE.SphereGeometry(950, 24, 12),
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+        uniforms: {
+          top: { value: new THREE.Color(0x6fa8cf) },
+          mid: { value: new THREE.Color(0xdcc08d) },
+          bot: { value: new THREE.Color(0xcaa26e) },
+        },
+        vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader:
+          'varying vec3 vP; uniform vec3 top; uniform vec3 mid; uniform vec3 bot;' +
+          'void main(){ float h = normalize(vP).y;' +
+          'vec3 c = h > 0.12 ? mix(mid, top, smoothstep(0.12, 0.65, h)) : mix(bot, mid, smoothstep(-0.25, 0.12, h));' +
+          'gl_FragColor = vec4(c, 1.0); }',
+      }),
+    );
+    this.scene.add(sky);
 
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.5, 1200);
     this.camera.position.set(0, 90, 90);
     this.camera.lookAt(0, 0, 0);
 
-    const hemi = new THREE.HemisphereLight(0xfff3da, 0x6b5a3e, 1.0);
+    const hemi = new THREE.HemisphereLight(0xcfe4ef, 0xcaa26e, 0.8);
     this.scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xffe9c4, 1.4);
-    sun.position.set(70, 110, 40);
+    const sun = new THREE.DirectionalLight(0xffdfae, 1.9);
+    sun.position.set(80, 120, 45);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -170;
+    sun.shadow.camera.right = 170;
+    sun.shadow.camera.top = 170;
+    sun.shadow.camera.bottom = -170;
+    sun.shadow.camera.near = 20;
+    sun.shadow.camera.far = 340;
+    sun.shadow.bias = -0.0006;
+    sun.shadow.normalBias = 0.8;
     this.scene.add(sun);
 
     // Земля
     const groundMat = new THREE.MeshStandardMaterial({ map: makeGroundTexture(), roughness: 0.95, metalness: 0 });
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_W, WORLD_H), groundMat);
     ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
     this.scene.add(ground);
 
     // Туман войны: полупрозрачная плоскость над землёй, текстура по клеткам мира.
@@ -348,9 +426,21 @@ export class Renderer {
     this.projMesh.frustumCulled = false;
     this.scene.add(this.projMesh);
 
-    // Узлы Светоча
+    // Узлы Светоча: гроздь кристаллов
+    const crystalMain = new THREE.OctahedronGeometry(1.1, 0);
+    crystalMain.scale(1, 1.7, 1);
+    crystalMain.translate(0, 0.6, 0);
+    const crystalL = new THREE.OctahedronGeometry(0.55, 0);
+    crystalL.scale(1, 1.6, 1);
+    crystalL.rotateZ(0.5);
+    crystalL.translate(-0.85, 0.1, 0.25);
+    const crystalR = new THREE.OctahedronGeometry(0.45, 0);
+    crystalR.scale(1, 1.5, 1);
+    crystalR.rotateZ(-0.55);
+    crystalR.translate(0.8, 0.05, -0.3);
+    const nodeGeo = mergeGeometries([crystalMain, crystalL, crystalR])!;
     this.nodeMesh = new THREE.InstancedMesh(
-      new THREE.OctahedronGeometry(1.1, 0),
+      nodeGeo,
       new THREE.MeshStandardMaterial({ color: 0xffd979, emissive: 0xff9d2a, emissiveIntensity: 0.7, roughness: 0.3, metalness: 0.1 }),
       ECON.nodeCount,
     );
@@ -365,7 +455,32 @@ export class Renderer {
       200,
     );
     this.rockMesh.frustumCulled = false;
+    this.rockMesh.castShadow = true;
     this.scene.add(this.rockMesh);
+
+    // Декор пустыни: сухие кусты, камешки, обломки техники (раскладка — в buildStatic)
+    this.tuftMesh = new THREE.InstancedMesh(
+      new THREE.ConeGeometry(0.55, 0.85, 5),
+      new THREE.MeshStandardMaterial({ color: 0x77743c, roughness: 1 }),
+      240,
+    );
+    this.tuftMesh.frustumCulled = false;
+    this.scene.add(this.tuftMesh);
+    this.pebbleMesh = new THREE.InstancedMesh(
+      new THREE.DodecahedronGeometry(0.35, 0),
+      new THREE.MeshStandardMaterial({ color: 0x7d7264, roughness: 1 }),
+      200,
+    );
+    this.pebbleMesh.frustumCulled = false;
+    this.scene.add(this.pebbleMesh);
+    this.wreckMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(3.2, 1.0, 1.7),
+      new THREE.MeshStandardMaterial({ color: 0x4a4238, roughness: 0.9, metalness: 0.3 }),
+      8,
+    );
+    this.wreckMesh.castShadow = true;
+    this.wreckMesh.frustumCulled = false;
+    this.scene.add(this.wreckMesh);
 
     // Мины Коалиции: плоские диски на земле
     this.mineMesh = new THREE.InstancedMesh(
@@ -388,6 +503,7 @@ export class Renderer {
     this.scene.add(this.markerMesh);
 
     this.particles = new ParticleSystem(2500);
+    this.smoke = new ParticleSystem(900, THREE.NormalBlending, 2.1, 0.5);
     this.scene.add(this.particles.object);
 
     this.resize();
@@ -445,6 +561,98 @@ export class Renderer {
     this.towerCapMesh.count = world.towers.length;
     this.towerMesh.instanceMatrix.needsUpdate = true;
     this.towerCapMesh.instanceMatrix.needsUpdate = true;
+
+    // Оазисы: вода, влажный песок, пальмы — редкие цветовые акценты карты
+    const oasisSpots: [number, number][] = [[34, 46], [-46, -32]];
+    if (this.oasisGroup) this.scene.remove(this.oasisGroup);
+    const og = new THREE.Group();
+    const waterMat = new THREE.MeshPhongMaterial({ color: 0x2e8f86, shininess: 140, specular: 0xbfeee6 });
+    const wetMat = new THREE.MeshStandardMaterial({ color: 0x9a7c50, roughness: 1 });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7a5c3e, roughness: 1 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x5f8038, roughness: 0.9 });
+    for (const [ox, oz] of oasisSpots) {
+      const wet = new THREE.Mesh(new THREE.CircleGeometry(9, 24), wetMat);
+      wet.rotation.x = -Math.PI / 2;
+      wet.position.set(ox, 0.02, oz);
+      wet.receiveShadow = true;
+      og.add(wet);
+      const water = new THREE.Mesh(new THREE.CircleGeometry(7.2, 24), waterMat);
+      water.rotation.x = -Math.PI / 2;
+      water.position.set(ox, 0.05, oz);
+      og.add(water);
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2 + ox * 0.1;
+        const palm = new THREE.Group();
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.34, 4.2, 6), trunkMat);
+        trunk.position.y = 2.1;
+        trunk.rotation.z = 0.18 * Math.cos(a);
+        trunk.rotation.x = -0.18 * Math.sin(a);
+        trunk.castShadow = true;
+        palm.add(trunk);
+        for (let f = 0; f < 6; f++) {
+          const fr = new THREE.Mesh(new THREE.ConeGeometry(0.5, 3.0, 4), leafMat);
+          const fa = (f / 6) * Math.PI * 2;
+          fr.position.set(Math.cos(fa) * 1.2, 4.4, Math.sin(fa) * 1.2);
+          fr.rotation.set(Math.sin(fa) * 1.15, 0, -Math.cos(fa) * 1.15);
+          fr.castShadow = true;
+          palm.add(fr);
+        }
+        palm.position.set(ox + Math.cos(a) * 7.8, 0, oz + Math.sin(a) * 7.8);
+        og.add(palm);
+      }
+    }
+    this.scene.add(og);
+    this.oasisGroup = og;
+
+    // Декор: кусты, камешки и обломки — подальше от баз, узлов, башен и оазисов
+    const avoid = (x: number, z: number): boolean =>
+      world.nodes.some((n) => Math.hypot(n.x - x, n.z - z) < 13) ||
+      world.towers.some((t) => Math.hypot(t.x - x, t.z - z) < 9) ||
+      world.buildings.some((b) => Math.hypot(b.x - x, b.z - z) < 20) ||
+      oasisSpots.some(([ox, oz]) => Math.hypot(ox - x, oz - z) < 11);
+    const scatter = (count: number): { x: number; z: number }[] => {
+      const out: { x: number; z: number }[] = [];
+      let guard = 0;
+      while (out.length < count && guard++ < count * 30) {
+        const x = rand(-122, 122);
+        const z = rand(-122, 122);
+        if (!avoid(x, z)) out.push({ x, z });
+      }
+      return out;
+    };
+    const tufts = scatter(220);
+    tufts.forEach((p, i) => {
+      const s = rand(0.7, 1.6);
+      d.position.set(p.x, 0.35 * s, p.z);
+      d.rotation.set(rand(-0.15, 0.15), rand(0, 6.28), rand(-0.15, 0.15));
+      d.scale.set(s, s, s);
+      d.updateMatrix();
+      this.tuftMesh.setMatrixAt(i, d.matrix);
+    });
+    this.tuftMesh.count = tufts.length;
+    this.tuftMesh.instanceMatrix.needsUpdate = true;
+    const pebbles = scatter(180);
+    pebbles.forEach((p, i) => {
+      const s = rand(0.6, 1.8);
+      d.position.set(p.x, 0.15 * s, p.z);
+      d.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3));
+      d.scale.set(s, s * 0.7, s);
+      d.updateMatrix();
+      this.pebbleMesh.setMatrixAt(i, d.matrix);
+    });
+    this.pebbleMesh.count = pebbles.length;
+    this.pebbleMesh.instanceMatrix.needsUpdate = true;
+    const wrecks = scatter(8);
+    wrecks.forEach((p, i) => {
+      const s = rand(0.8, 1.4);
+      d.position.set(p.x, 0.3, p.z);
+      d.rotation.set(0, rand(0, 6.28), rand(-0.3, 0.3));
+      d.scale.set(s, s, s);
+      d.updateMatrix();
+      this.wreckMesh.setMatrixAt(i, d.matrix);
+    });
+    this.wreckMesh.count = wrecks.length;
+    this.wreckMesh.instanceMatrix.needsUpdate = true;
   }
 
   // ── Эффекты ─────────────────────────────────────────────────────────
@@ -521,6 +729,13 @@ export class Renderer {
       if (u.rank === 2) teamCol.lerp(new THREE.Color(0xffd979), 0.45);
       else if (u.rank === 1) teamCol.lerp(new THREE.Color(0xffd979), 0.22);
       rec.mesh.setColorAt(rec.slot, teamCol);
+      if (
+        (u.kind === 'apc' || u.kind === 'harvester' || u.kind === 'arty' || u.kind === 'minelayer' || u.kind === 'aa' || u.kind === 'mortar') &&
+        (u.state === 'move' || u.state === 'attackmove' || u.state === 'attack') &&
+        Math.random() < 0.3
+      ) {
+        this.smoke.spawn(u.x - Math.sin(u.angle) * 1.7, 0.5, u.z - Math.cos(u.angle) * 1.7, rand(-0.4, 0.4), rand(0.4, 0.9), rand(-0.4, 0.4), rand(0.7, 1.3), 0.78, 0.66, 0.47);
+      }
       rec.mesh.instanceMatrix.needsUpdate = true;
       if (rec.mesh.instanceColor) rec.mesh.instanceColor.needsUpdate = true;
     }
@@ -618,7 +833,8 @@ export class Renderer {
       const frac = Math.max(0.06, n.amount / n.maxAmount);
       d.position.set(n.x, 1.1 * frac + 0.2, n.z);
       d.rotation.set(0, world.time * 0.6 + i, 0);
-      d.scale.set(frac, frac * 1.3, frac);
+      const pulse = 1 + 0.1 * Math.sin(world.time * 2.2 + i * 1.7);
+      d.scale.set(frac * pulse, frac * 1.3 * pulse, frac * pulse);
       d.updateMatrix();
       this.nodeMesh.setMatrixAt(i, d.matrix);
     }
@@ -675,7 +891,7 @@ export class Renderer {
       seen.add(b.id);
       let g = this.buildingMeshes.get(b.id);
       if (!g) {
-        g = this.makeBuildingMesh(b.kind, b.team);
+        g = this.makeBuildingMesh(b.kind, b.team, world.factions[b.team]);
         g.position.set(b.x, 0, b.z);
         this.buildingMeshes.set(b.id, g);
         this.scene.add(g);
@@ -701,6 +917,7 @@ export class Renderer {
         if (b.hp < b.maxHp * 0.4 && Math.random() < 0.1) {
           // повреждённое здание тлеет углями
           this.particles.spawn(b.x + rand(-2, 2), 2.8, b.z + rand(-2, 2), rand(-0.2, 0.2), rand(0.6, 1.2), rand(-0.2, 0.2), 0.8, 0.4, 0.18, 0.06);
+          if (Math.random() < 0.3) this.smoke.spawn(b.x + rand(-2, 2), 3.4, b.z + rand(-2, 2), rand(-0.3, 0.3), rand(0.9, 1.5), rand(-0.3, 0.3), 2.6, 0.3, 0.26, 0.22);
         }
       }
     }
@@ -744,25 +961,72 @@ export class Renderer {
     this.updateFogTexture(world);
     this.updateStrikes(dt);
     this.particles.update(dt);
+    this.smoke.update(dt);
   }
 
-  private makeBuildingMesh(kind: BuildingKind, team: Team): THREE.Group {
+  private makeBuildingMesh(kind: BuildingKind, team: Team, faction: FactionId): THREE.Group {
     const def = BUILDING_DEFS[kind];
     const g = new THREE.Group();
     const w = def.w * CELL;
     const h = def.h * CELL;
     const base = new THREE.Color(TEAM_COLORS[team]);
-    const mat = new THREE.MeshStandardMaterial({ color: base, roughness: 0.7, metalness: 0.2 });
+    // Фракционные палитры: ГЕЛИОС — кость и бирюза, Коалиция — ржавчина и янтарь, Дети бури — бронза и фиолет
+    const PAL: Record<FactionId, { wall: number; roof: number; trim: number; glow: number }> = {
+      helios: { wall: 0xd9d2c2, roof: 0x2e6b66, trim: 0xf2ead8, glow: 0x8ff7ff },
+      coalition: { wall: 0xb26a3a, roof: 0x5a3a26, trim: 0x3d2c1e, glow: 0xffb84d },
+      storm: { wall: 0x6f5a49, roof: 0x46334f, trim: 0xe8ddc8, glow: 0xc99aff },
+    };
+    const pal = PAL[faction];
+    const wallC = new THREE.Color(pal.wall);
+    const roofC = new THREE.Color(pal.roof);
+    const mat = new THREE.MeshStandardMaterial({ color: wallC, roughness: 0.75, metalness: 0.15 });
     if (kind !== 'trench') {
       const body = new THREE.Mesh(new THREE.BoxGeometry(w * 0.92, 2.6, h * 0.92), mat);
       body.position.y = 1.3;
       g.add(body);
       const roof = new THREE.Mesh(
         new THREE.BoxGeometry(w * 0.62, 0.7, h * 0.62),
-        new THREE.MeshStandardMaterial({ color: base.clone().multiplyScalar(0.65), roughness: 0.85 }),
+        new THREE.MeshStandardMaterial({ color: roofC, roughness: 0.85 }),
       );
       roof.position.y = 2.9;
       g.add(roof);
+
+      // Светящиеся окна фракции и угловые шпили — силуэт вместо голой коробки
+      const winMat = new THREE.MeshBasicMaterial({ color: pal.glow });
+      const nWin = Math.max(2, Math.floor(w / 2.2));
+      for (let i = 0; i < nWin; i++) {
+        const win = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.55, 0.12), winMat);
+        win.position.set(-w * 0.32 + (i * w * 0.64) / Math.max(1, nWin - 1), 1.7, h * 0.47);
+        g.add(win);
+      }
+      const trimMat = new THREE.MeshStandardMaterial({ color: pal.trim, roughness: 0.6, metalness: 0.3 });
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const spire = new THREE.Mesh(new THREE.BoxGeometry(0.5, 3.6, 0.5), trimMat);
+          spire.position.set(sx * w * 0.44, 1.8, sz * h * 0.44);
+          g.add(spire);
+        }
+      }
+      // Фирменный верхний декор фракций
+      if (faction === 'helios' && kind === 'hq') {
+        const domeTop = new THREE.Mesh(
+          new THREE.SphereGeometry(1.5, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2),
+          new THREE.MeshStandardMaterial({ color: 0x9fd8e8, roughness: 0.15, metalness: 0.4, transparent: true, opacity: 0.75 }),
+        );
+        domeTop.position.y = 3.3;
+        g.add(domeTop);
+      } else if (faction === 'storm' && (kind === 'hq' || kind === 'power')) {
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.7, 2.6, 6), trimMat);
+        spike.position.y = 4.4;
+        g.add(spike);
+      } else if (faction === 'coalition' && kind === 'factory') {
+        const stack = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.35, 0.45, 2.4, 8),
+          new THREE.MeshStandardMaterial({ color: 0x4a4038, roughness: 0.8 }),
+        );
+        stack.position.set(-w * 0.22, 3.6, -h * 0.22);
+        g.add(stack);
+      }
     }
 
     if (kind === 'turret') {
@@ -770,7 +1034,7 @@ export class Renderer {
       head.position.y = 2.5;
       const dome = new THREE.Mesh(
         new THREE.SphereGeometry(0.85, 12, 8),
-        new THREE.MeshStandardMaterial({ color: base.clone().multiplyScalar(0.8), roughness: 0.5, metalness: 0.4 }),
+        new THREE.MeshStandardMaterial({ color: roofC.clone().multiplyScalar(1.2), roughness: 0.5, metalness: 0.4 }),
       );
       head.add(dome);
       const barrel = new THREE.Mesh(
@@ -808,7 +1072,7 @@ export class Renderer {
       g.add(mast);
       const dish = new THREE.Mesh(
         new THREE.SphereGeometry(1.8, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2.6),
-        new THREE.MeshStandardMaterial({ color: base.clone().multiplyScalar(1.25), roughness: 0.4, metalness: 0.5, side: THREE.DoubleSide }),
+        new THREE.MeshStandardMaterial({ color: wallC.clone().multiplyScalar(1.1), roughness: 0.4, metalness: 0.5, side: THREE.DoubleSide }),
       );
       dish.position.set(0, 8.2, 0);
       dish.rotation.x = Math.PI; // чаша смотрит в небо — орбита слушает
@@ -861,6 +1125,9 @@ export class Renderer {
       flag.position.set(0, 1.1, 0);
       g.add(flag);
     }
+    g.traverse((o) => {
+      if (o instanceof THREE.Mesh) o.castShadow = true;
+    });
     return g;
   }
 
@@ -875,9 +1142,9 @@ export class Renderer {
       if (st === 2) {
         d[o] = 6; d[o + 1] = 8; d[o + 2] = 12; d[o + 3] = 0;
       } else if (st === 1) {
-        d[o] = 6; d[o + 1] = 8; d[o + 2] = 14; d[o + 3] = 135;
+        d[o] = 30; d[o + 1] = 23; d[o + 2] = 14; d[o + 3] = 122;
       } else {
-        d[o] = 3; d[o + 1] = 3; d[o + 2] = 5; d[o + 3] = 247;
+        d[o] = 36; d[o + 1] = 27; d[o + 2] = 16; d[o + 3] = 248;
       }
     }
     this.fogCtx.putImageData(this.fogImg, 0, 0);

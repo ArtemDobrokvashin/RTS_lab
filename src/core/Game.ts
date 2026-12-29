@@ -446,6 +446,7 @@ export class Game {
       this.ai = new AIController(this.world, TEAM_ENEMY);
       this.renderer.resetDynamic();
       this.renderer.buildStatic(this.world);
+      this.applyAccent();
       this.holdProgress = data.holdProgress ?? 0;
       this.holdHalfFired = data.holdHalfFired ?? false;
       this.surviveT = data.surviveT ?? 0;
@@ -492,6 +493,11 @@ export class Game {
     });
   }
 
+  private applyAccent(): void {
+    const c = this.factionId === 'coalition' ? '#e8a33d' : this.factionId === 'storm' ? '#b07fe8' : '#35d0c0';
+    document.documentElement.style.setProperty('--teal', c);
+  }
+
   private begin(): void {
     this.mission = getMission(this.missionId);
     this.world.factions[TEAM_PLAYER] = this.factionId;
@@ -507,6 +513,7 @@ export class Game {
     this.world.setup();
     this.hud.log(`Сложность: ${dd.name}. ${dd.desc}`, 'info');
     this.renderer.buildStatic(this.world);
+    this.applyAccent();
     if (this.mission.winKind === 'destroyRelays') {
       for (const [x, z] of [[0, -58], [0, 58]] as [number, number][]) {
         const b = this.placeRelay(x, z);

@@ -146,11 +146,15 @@
     #briefing .brief-opts button { margin-top: 0; padding: 6px 14px; font-size: 12px; background: rgba(53,208,192,0.12); color: var(--teal); border: 1px solid rgba(53,208,192,0.45); }
     #briefing .brief-opts button.active { background: var(--teal); color: #06231f; }
     #briefing .brief-opts button:disabled { opacity: 0.4; cursor: default; }
-  </style>
+        #topbar, #buildbar, #msglog, #selection, #briefing .brief-box { backdrop-filter: blur(7px); }
+      #vignette { position: fixed; inset: 0; pointer-events: none; z-index: 5;
+        background: radial-gradient(ellipse at center, rgba(0,0,0,0) 52%, rgba(24,14,4,0.42) 100%); }
+    </style>
   </head>
   <body>
     <div id="app">
       <canvas id="scene"></canvas>
+    <div id="vignette"></div>
 
       <div id="topbar" class="panel">
         <span class="res">☀ <b id="credits">0</b> Светоч</span>
