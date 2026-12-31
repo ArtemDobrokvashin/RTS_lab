@@ -1811,6 +1811,15 @@ const PAL = {
   heroCloak: "#243e6e", enemyCloak: "#6a2a1e"
 };
 
+// Осветление/затемнение цвета #rrggbb множителем k
+function shadeHex(hex, k) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.round(((n >> 16) & 255) * k);
+  const gg = Math.round(((n >> 8) & 255) * k);
+  const bb = Math.round((n & 255) * k);
+  return "rgb(" + r + "," + gg + "," + bb + ")";
+}
+
 function sidePal(side) {
   return side === 1
     ? { roofL: "#7a95b2", roofD: "#34485e", wallL: "#40556c", wallD: "#1a2735", trim: "#d8b35a" }
@@ -1892,6 +1901,10 @@ const RENDER = {
   terrain: null, mini: null, fogC: null, fogG: null, fogTmp: null, fogTG: null,
   builtFor: null, fogTimer: 0, lastT: 0, smoke: [], smokeTimer: 0,
   ash: null, vignette: null, vigW: 0, vigH: 0,
+  tracks: null, trackG: null, decal: null, decalG: null, decayT: 0.5,
+  atlas: null, atlasRow: {}, cell: 64, turret: null, tcol: {},
+  sparks: [], orders: [], ruins: [], fx: [], shake: 0, clock: 0, dt: 0,
+  visMap: new WeakMap(), seenFx: new WeakSet(), prevU: new Map(), prevB: new Map(), lastSimTime: 0,
 
   init(canvas, mmCanvas) {
     this.canvas = canvas;
@@ -1905,14 +1918,38 @@ const RENDER = {
     this.fogTG = this.fogTmp.getContext("2d");
     this.mini = makeCanvas(mmCanvas.width, mmCanvas.height);
     TEX.build();
+    this.buildAtlas();
+    this.decal = makeCanvas(CONFIG.WORLD, CONFIG.WORLD);
+    this.decalG = this.decal.getContext("2d");
+    this.tracks = makeCanvas(CONFIG.WORLD, CONFIG.WORLD);
+    this.trackG = this.tracks.getContext("2d");
+    this.canvas.addEventListener("mousedown", e => this.onOrderClick(e));
   },
+
 
   ensureTerrain() {
     if (this.builtFor === WORLD.tiles) return;
     this.builtFor = WORLD.tiles;
     this.buildTerrain();
     this.fogTimer = 0;
+    this.resetLive();
   },
+
+  resetLive() {
+    this.prevU = new Map();
+    this.prevB = new Map();
+    this.ruins = [];
+    this.fx = [];
+    this.sparks = [];
+    this.orders = [];
+    this.smoke = [];
+    this.shake = 0;
+    this.visMap = new WeakMap();
+    this.seenFx = new WeakSet();
+    this.decalG.clearRect(0, 0, this.decal.width, this.decal.height);
+    this.trackG.clearRect(0, 0, this.tracks.width, this.tracks.height);
+  },
+
 
   buildTerrain() {
     const W = CONFIG.MAP_W, H = CONFIG.MAP_H, T = CONFIG.TILE, SZ = CONFIG.WORLD;
@@ -2064,12 +2101,16 @@ const RENDER = {
     const T = CONFIG.TILE;
     this.smokeTimer -= dt;
     const emit = this.smokeTimer <= 0;
-    if (emit) {
-      this.smokeTimer = 0.2;
-      for (const b of SIM.buildings) {
-        if (b.hp <= 0) continue;
+    if (emit) this.smokeTimer = 0.2;
+    for (const b of SIM.buildings) {
+      if (b.hp <= 0) continue;
+      const damaged = b.hp < b.maxHp * 0.5;
+      if (emit) {
         if (b.type === "refinery") this.puff(b.tx * T + b.w * T - 18, b.ty * T - BLD_WALL_H - 20, 1);
-        else if (b.hp < b.maxHp * 0.4 && Math.random() < 0.8) this.puff(b.x + (Math.random() - 0.5) * 20, b.ty * T - 6, 2);
+        else if (damaged && Math.random() < 0.8) this.puff(b.x + (Math.random() - 0.5) * 20, b.ty * T - 6, 2);
+      }
+      if (damaged && Math.random() < dt * 2.5) {
+        this.addSpark(b.x + (Math.random() - 0.5) * b.w * T * 0.6, b.ty * T - 10, 1);
       }
     }
     for (let i = this.smoke.length - 1; i >= 0; i--) {
@@ -2082,60 +2123,81 @@ const RENDER = {
     }
   },
 
+
   draw() {
     const now = performance.now();
     let dt = this.lastT ? (now - this.lastT) / 1000 : 0;
     this.lastT = now;
     if (dt > 0.1) dt = 0.1;
     if (dt < 0) dt = 0;
+    this.dt = dt;
+    this.clock += dt;
     this.ensureTerrain();
     this.fogTimer -= dt;
-    if (this.fogTimer <= 0) { this.fogTimer = 0.2; this.updateFogCanvas(); }
+    if (this.fogTimer <= 0) { this.fogTimer = CONFIG.FOG_INTERVAL; this.updateFogCanvas(); }
     this.updateParticles(dt);
+    this.observeEvents();
+    this.updateDecals(dt);
+    this.updateFx(dt);
 
     const g = this.ctx, cam = INPUT.cam, T = CONFIG.TILE;
     const W = this.canvas.width, H = this.canvas.height, z = cam.zoom;
+    let shx = 0, shy = 0;
+    if (this.shake > 0) {
+      shx = (Math.random() * 2 - 1) * this.shake;
+      shy = (Math.random() * 2 - 1) * this.shake;
+      this.shake = Math.max(0, this.shake - dt * 14);
+    }
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.fillStyle = "#000";
     g.fillRect(0, 0, W, H);
     g.save();
-    g.translate(W / 2, H / 2);
+    g.translate(W / 2 + shx, H / 2 + shy);
     g.scale(z, z);
     g.translate(-cam.x, -cam.y);
 
     this.drawTerrain(g, W, H, z);
+    this.blit(g, this.tracks, W, H, z);
+    this.blit(g, this.decal, W, H, z);
     this.drawGroundMarks(g);
     if (INPUT.placing) this.drawGhost(g);
 
-    // сущности по глубине (y основания)
     const list = [];
     for (const b of SIM.buildings) {
       if (b.side === 2 && !WORLD.isExploredPx(b.x, b.y)) continue;
-      list.push({ y: b.ty * T + b.h * T, b: b, u: null });
+      list.push({ y: b.ty * T + b.h * T, b: b, u: null, r: null });
+    }
+    for (const r of this.ruins) {
+      if (r.side === 2 && !WORLD.isExploredPx(r.x, r.y)) continue;
+      list.push({ y: r.ty * T + r.h * T, b: null, u: null, r: r });
     }
     for (const u of SIM.units) {
       if (u.side === 2 && !WORLD.isVisiblePx(u.x, u.y)) continue;
-      list.push({ y: u.y, b: null, u: u });
+      list.push({ y: u.y, b: null, u: u, r: null });
     }
-    list.sort((a, b) => a.y - b.y);
+    list.sort((a, c) => a.y - c.y);
     for (const e of list) {
-      if (e.b) this.drawBuilding(g, e.b);
+      if (e.r) this.drawRuin(g, e.r);
+      else if (e.b) this.drawBuilding(g, e.b);
       else this.drawUnit(g, e.u);
     }
 
     this.drawSmoke(g);
+    this.drawFx(g);
     this.drawEffects(g);
+    this.drawOrders(g);
     this.drawFog(g);
 
     if (INPUT.selBox) {
       const b = INPUT.selBox;
       const p0 = INPUT.toWorld(Math.min(b.x0, b.x1), Math.min(b.y0, b.y1));
       const p1 = INPUT.toWorld(Math.max(b.x0, b.x1), Math.max(b.y0, b.y1));
-      g.strokeStyle = "#8fe08f";
-      g.lineWidth = 1.5 / z;
-      g.strokeRect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
-      g.fillStyle = "rgba(120,220,120,0.08)";
+      g.fillStyle = "rgba(190,255,90,0.07)";
       g.fillRect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
+      g.strokeStyle = "#ffd24a";
+      g.lineWidth = 1.2 / z;
+      g.strokeRect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
+      this.drawBrackets(g, p0.x, p0.y, p1.x, p1.y, 1 / z);
     }
     g.restore();
 
@@ -2143,6 +2205,7 @@ const RENDER = {
     this.drawAsh(g, W, H, dt);
     this.drawMinimap();
   },
+
 
   drawTerrain(g, W, H, z) {
     const SZ = CONFIG.WORLD, cam = INPUT.cam;
@@ -2290,15 +2353,24 @@ const RENDER = {
   drawBuilding(g, b) {
     const T = CONFIG.TILE, HW = BLD_WALL_H;
     const x = b.tx * T, y = b.ty * T, w = b.w * T, h = b.h * T;
-    const ry = y - HW;   // верх крыши
+    const ry = y - HW;
     const P = sidePal(b.side);
     const t = SIM.time;
-    // мягкая тень на земле (юго-восток)
-    g.fillStyle = "rgba(0,0,0,0.20)"; g.fillRect(x + 12, y + 8, w + 2, h + 2);
-    g.fillStyle = "rgba(0,0,0,0.30)"; g.fillRect(x + 6, y + 4, w, h);
-    // восточная грань (толщина стены)
-    g.fillStyle = P.wallD; g.fillRect(x + w, ry + 6, 10, h + HW - 6);
-    // южная стена
+    const ratio = Math.max(0, Math.min(1, b.hp / b.maxHp));
+    // падающая тень, alpha 0.35
+    g.fillStyle = "rgba(0,0,0,0.35)";
+    g.beginPath();
+    g.moveTo(x + 4, ry + 6);
+    g.lineTo(x + w + 12, ry + 14);
+    g.lineTo(x + w + 12, y + h + 8);
+    g.lineTo(x + 14, y + h + 10);
+    g.lineTo(x + 4, y + h);
+    g.closePath();
+    g.fill();
+    // восточная грань: темнее лицевой на 30%
+    g.fillStyle = shadeHex(P.wallL, 0.7);
+    g.fillRect(x + w, ry + 5, 10, h + HW - 5);
+    // лицевая южная стена: светлая сверху, темная внизу
     const wg = g.createLinearGradient(0, y + h - HW, 0, y + h);
     wg.addColorStop(0, P.wallL);
     wg.addColorStop(1, P.wallD);
@@ -2308,33 +2380,37 @@ const RENDER = {
     for (let px = x + 14; px < x + w - 8; px += 22) g.fillRect(px, y + h - HW + 3, 2, HW - 6);
     g.fillStyle = "rgba(0,0,0,0.55)";
     g.fillRect(x, y + h - 2, w, 2);
-    // крыша с градиентом
+    // крыша
     const rg = g.createLinearGradient(x, ry, x + w, ry + h);
     rg.addColorStop(0, P.roofL);
     rg.addColorStop(1, P.roofD);
     g.fillStyle = rg;
     g.fillRect(x, ry, w, h);
-    g.strokeStyle = "rgba(255,245,220,0.35)"; g.lineWidth = 2;
+    // акцент фракции на крыше
+    const acc = b.side === 1 ? "#3d8cff" : "#e0383f";
+    g.fillStyle = acc;
+    g.fillRect(x + 4, ry + 4, w - 8, 3);
+    g.fillStyle = "rgba(255,255,255,0.35)";
+    g.fillRect(x + 4, ry + 4, w - 8, 1);
+    g.strokeStyle = "rgba(255,245,220,0.3)"; g.lineWidth = 2;
     g.strokeRect(x + 1, ry + 1, w - 2, h - 2);
     g.strokeStyle = "rgba(0,0,0,0.35)"; g.lineWidth = 1;
     g.strokeRect(x + 6.5, ry + 6.5, w - 13, h - 13);
-    g.fillStyle = "rgba(0,0,0,0.30)";
-    g.fillRect(x, y + h - HW, w, 3);
+    // состояние по HP: подпалины на крыше и стенах
+    if (ratio < 0.5) this.scorch(g, b, x, ry, w, h);
 
     this.buildingDetails(g, b, x, ry, w, h, t, P);
 
-    // полоска HP и выделение
+    // контур 1 px по силуэту
+    g.strokeStyle = "rgba(4,4,8,0.9)";
+    g.lineWidth = 1;
+    g.strokeRect(x + 0.5, ry + 0.5, w + 9, h + HW - 1);
+
     const sel = INPUT.selection.includes(b);
-    if (sel || b.hurtT > 0 || b.hp < b.maxHp) {
-      g.fillStyle = "#000"; g.fillRect(x, ry - 12, w, 5);
-      g.fillStyle = b.hp > b.maxHp * 0.5 ? "#4ac44a" : b.hp > b.maxHp * 0.25 ? "#e8c44a" : "#e84a3a";
-      g.fillRect(x, ry - 12, w * Math.max(0, b.hp / b.maxHp), 5);
-    }
-    if (sel) {
-      g.strokeStyle = "#8fe08f"; g.lineWidth = 2;
-      g.strokeRect(x - 3, ry - 3, w + 16, h + HW + 6);
-    }
+    if (sel || b.hurtT > 0 || b.hp < b.maxHp) this.hpBar(g, x, ry - 10, w, ratio);
+    if (sel) this.drawBrackets(g, x - 4, ry - 4, x + w + 12, y + h + 4, 1);
   },
+
 
   buildingDetails(g, b, x, ry, w, h, t, P) {
     const cx = x + w / 2, cy = ry + h / 2;
@@ -2621,23 +2697,13 @@ const RENDER = {
     const t = SIM.time;
     const moving = !!(u.path && u.pathIdx < u.path.length) && !(u.rootT > 0);
     const isHeroU = !!(u.isHero || u.isEnemyHero);
+    const ratio = Math.max(0, Math.min(1, u.hp / u.maxHp));
     if (isHeroU) this.drawAura(g, u, t);
-    if (sel) {
-      g.strokeStyle = "#8fe08f"; g.lineWidth = 2;
-      g.beginPath(); g.ellipse(u.x, u.y + 8, 16, 8, 0, 0, Math.PI * 2); g.stroke();
-    }
-    if (u.type === "harvester" || u.type === "truck" || u.type === "bell") this.drawVehicle(g, u, moving, t);
-    else if (isHeroU) this.drawHero(g, u, moving, t);
+    if (u.type === "harvester" || u.type === "truck" || u.type === "bell" || isHeroU) this.drawVehicle(g, u, moving, t);
     else this.drawSquad(g, u, moving, t);
-
-    // полоска HP, ветеранство, статус
     const barY = u.y - (isHeroU ? 38 : 26);
-    if (sel || u.hurtT > 0 || u.hp < u.maxHp) {
-      const bw = 30;
-      g.fillStyle = "#000"; g.fillRect(u.x - bw / 2, barY, bw, 4);
-      g.fillStyle = u.hp > u.maxHp * 0.5 ? "#4ac44a" : u.hp > u.maxHp * 0.25 ? "#e8c44a" : "#e84a3a";
-      g.fillRect(u.x - bw / 2, barY, bw * Math.max(0, u.hp / u.maxHp), 4);
-    }
+    if (sel) this.drawBrackets(g, u.x - 17, u.y - 17, u.x + 17, u.y + 17, 1);
+    if (sel || u.hurtT > 0 || u.hp < u.maxHp) this.hpBar(g, u.x - 15, barY, 30, ratio);
     if (u.vet > 0) {
       g.fillStyle = "#f2e6b8"; g.font = "11px serif"; g.textAlign = "center";
       g.fillText("★".repeat(u.vet), u.x, u.y + 22);
@@ -2647,6 +2713,7 @@ const RENDER = {
       g.fillText("ОТКАЗАНО", u.x, barY - 4);
     }
   },
+
 
   drawSquad(g, u, moving, t) {
     const side1 = u.side === 1;
@@ -2696,136 +2763,50 @@ const RENDER = {
     }
   },
 
-  drawHero(g, u, moving, t) {
-    const enemy = !!u.isEnemyHero;
-    const cloak = u.hurtT > 0 ? "#c9796a" : (enemy ? PAL.enemyCloak : PAL.heroCloak);
-    const trim = enemy ? "#ffa64a" : "#f2d37a";
-    const bob = moving ? Math.abs(Math.sin(t * 9)) * 2.4 : 0;
-    const flip = Math.cos(u.angle || 0) < 0;
-    g.fillStyle = "rgba(0,0,0,0.4)";
-    g.beginPath(); g.ellipse(u.x + 5, u.y + 9, 13, 6, 0, 0, Math.PI * 2); g.fill();
-    g.save();
-    g.translate(u.x, u.y - bob);
-    if (flip) g.scale(-1, 1);
-    // плащ с золотой каймой
-    g.fillStyle = cloak;
-    g.beginPath(); g.moveTo(-6, -9); g.lineTo(6, -9); g.lineTo(14, 13); g.lineTo(-14, 13); g.closePath(); g.fill();
-    g.fillStyle = "rgba(0,0,0,0.25)";
-    g.beginPath(); g.moveTo(1, -8); g.lineTo(6, -9); g.lineTo(14, 13); g.lineTo(3, 13); g.closePath(); g.fill();
-    g.strokeStyle = trim; g.lineWidth = 1.6;
-    g.beginPath(); g.moveTo(-14, 13); g.lineTo(14, 13); g.stroke();
-    // торс и пояс
-    g.fillStyle = "#6f7d8c"; g.fillRect(-5, -9, 10, 11);
-    g.fillStyle = trim; g.fillRect(-5, 0, 10, 1.6);
-    // голова и головной убор
-    g.fillStyle = "#e3c7a2";
-    g.beginPath(); g.arc(0, -14, 4.2, 0, Math.PI * 2); g.fill();
-    g.fillStyle = enemy ? "#1a1412" : "#1d2332";
-    if (enemy) {
-      g.beginPath(); g.moveTo(-5, -17); g.lineTo(0, -28); g.lineTo(5, -17); g.closePath(); g.fill();
-    } else {
-      g.fillRect(-4.5, -22, 9, 7);
-    }
-    g.fillRect(-6.5, -17.5, 13, 2);
-    g.fillStyle = trim; g.fillRect(-4.5, -18.5, 9, 1.2);
-    // жезл с кристаллом
-    g.strokeStyle = "#c9a94e"; g.lineWidth = 2;
-    g.beginPath(); g.moveTo(9, -6); g.lineTo(17, -22); g.stroke();
-    const gl = g.createRadialGradient(17, -24, 1, 17, -24, 9);
-    gl.addColorStop(0, enemy ? "rgba(255,160,60,0.95)" : "rgba(255,240,170,0.95)");
-    gl.addColorStop(1, enemy ? "rgba(255,120,40,0)" : "rgba(255,220,120,0)");
-    g.fillStyle = gl;
-    g.fillRect(8, -33, 18, 18);
-    g.fillStyle = enemy ? PAL.ember : "#fff1b0";
-    g.beginPath(); g.arc(17, -24, 2.6, 0, Math.PI * 2); g.fill();
-    g.restore();
-  },
 
   drawVehicle(g, u, moving, t) {
-    const side1 = u.side === 1;
-    const hurt = u.hurtT > 0;
-    const isHarv = u.type === "harvester", isTruck = u.type === "truck", isBell = u.type === "bell";
-    const L = isHarv ? 34 : 30;
-    const hullL = hurt ? "#d98a7a" : (side1 ? "#7f9db8" : "#a8704f");
-    const hullD = side1 ? "#2b3c4f" : "#4e2b1f";
-    g.fillStyle = "rgba(0,0,0,0.38)";
-    g.beginPath(); g.ellipse(u.x + 5, u.y + 8, L * 0.5 + 2, 9, u.angle || 0, 0, Math.PI * 2); g.fill();
-    g.save();
-    g.translate(u.x, u.y);
-    g.rotate(u.angle || 0);
-    // ходовая часть: гусеницы или колеса
-    if (isTruck) {
-      for (const sx of [-L * 0.32, L * 0.32]) for (const sy of [-11, 11]) {
-        g.fillStyle = "#1c1c1c";
-        g.beginPath(); g.ellipse(sx, sy, 5, 3.4, 0, 0, Math.PI * 2); g.fill();
-        g.fillStyle = "#777";
-        g.beginPath(); g.arc(sx, sy, 1.4, 0, Math.PI * 2); g.fill();
-      }
-    } else {
-      const off = moving ? (t * 46) % 6 : 0;
-      for (const sy of [-12, 8]) {
-        g.fillStyle = "#171717";
-        g.fillRect(-L / 2, sy, L, 5);
-        g.fillStyle = "#3e3e3e";
-        for (let x = -L / 2 + off; x < L / 2; x += 6) g.fillRect(x, sy, 2, 5);
-      }
-    }
-    // корпус со скошенной бронёй
-    const hg = g.createLinearGradient(0, -9, 0, 9);
-    hg.addColorStop(0, hullL);
-    hg.addColorStop(1, hullD);
-    g.fillStyle = hg;
+    const isHeroU = !!(u.isHero || u.isEnemyHero);
+    const key = isHeroU ? "hero_" + u.side : u.type + "_" + u.side;
+    const row = this.atlasRow[key];
+    const L = u.type === "harvester" ? 34 : 30;
+    const a = ((u.angle || 0) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+    const idx = Math.round(a / (Math.PI * 2) * 16) % 16;
+    g.fillStyle = "rgba(0,0,0,0.35)";
     g.beginPath();
-    g.moveTo(-L / 2 + 2, -9); g.lineTo(L / 2 - 8, -9); g.lineTo(L / 2, -3); g.lineTo(L / 2, 3); g.lineTo(L / 2 - 8, 9); g.lineTo(-L / 2 + 2, 9);
-    g.closePath(); g.fill();
-    g.fillStyle = "rgba(0,0,0,0.25)";
-    g.beginPath(); g.moveTo(L / 2 - 8, -9); g.lineTo(L / 2, -3); g.lineTo(L / 2, 3); g.lineTo(L / 2 - 8, 9); g.closePath(); g.fill();
-    g.strokeStyle = "rgba(255,255,255,0.28)"; g.lineWidth = 1.2;
-    g.beginPath(); g.moveTo(-L / 2 + 3, -7.5); g.lineTo(L / 2 - 10, -7.5); g.stroke();
-    g.fillStyle = "rgba(20,20,20,0.6)";
-    for (let x = -L / 2 + 5; x < L / 2 - 10; x += 7) { g.fillRect(x, -6, 1.5, 1.5); g.fillRect(x, 5, 1.5, 1.5); }
-    if (isHarv) {
-      // бункер для кристаллов с подсветкой груза
-      g.fillStyle = side1 ? "#c9a94e" : "#9a6a3a";
-      g.fillRect(-8, -7, 14, 14);
-      g.fillStyle = "rgba(0,0,0,0.3)";
-      g.fillRect(-8, 3, 14, 4);
-      const fill = (u.cargo || 0) / 200;
-      if (fill > 0) {
-        const gl = g.createRadialGradient(0, 0, 2, 0, 0, 14);
-        gl.addColorStop(0, "rgba(255,240,170," + (0.35 + 0.3 * fill).toFixed(3) + ")");
-        gl.addColorStop(1, "rgba(255,240,170,0)");
-        g.fillStyle = gl;
-        g.fillRect(-14, -14, 28, 28);
-        g.fillStyle = "rgba(255,250,220," + (0.5 + 0.5 * fill).toFixed(3) + ")";
-        const k = 3 * fill + 1.5;
-        for (const p of [[-4, -2], [0, 2], [4, -3]]) {
-          g.beginPath();
-          g.moveTo(p[0], p[1] - k); g.lineTo(p[0] + k * 0.6, p[1]); g.lineTo(p[0], p[1] + k); g.lineTo(p[0] - k * 0.6, p[1]);
-          g.closePath(); g.fill();
-        }
-      }
-    }
-    if (isTruck || isBell) {
+    if (isHeroU) g.ellipse(u.x + 5, u.y + 9, 13, 6, 0, 0, Math.PI * 2);
+    else g.ellipse(u.x + 6, u.y + 8, L * 0.5 + 2, 8, a, 0, Math.PI * 2);
+    g.fill();
+    if (row === undefined) return;
+    const cell = this.cell;
+    g.drawImage(this.atlas, idx * cell, row * cell, cell, cell, u.x - cell / 2, u.y - cell / 2, cell, cell);
+    if (u.type === "harvester" && (u.cargo || 0) > 0) {
+      const fill = Math.min(1, u.cargo / 200);
       g.save();
-      g.rotate((u.turret || 0) - (u.angle || 0));
-      if (isBell) {
-        const bg = g.createRadialGradient(-2, -3, 1, 0, 0, 10);
-        bg.addColorStop(0, PAL.copperL);
-        bg.addColorStop(1, PAL.copperD);
-        g.fillStyle = bg;
-        g.beginPath(); g.arc(0, 0, 8, 0, Math.PI * 2); g.fill();
-        g.strokeStyle = "rgba(160,230,255,0.6)"; g.lineWidth = 1;
-        g.beginPath(); g.arc(0, 0, 10.5, 0, Math.PI * 2); g.stroke();
-      } else {
-        g.fillStyle = "#3a3a3a";
-        g.beginPath(); g.arc(0, 0, 7, 0, Math.PI * 2); g.fill();
+      g.translate(u.x, u.y);
+      g.rotate(a);
+      const gl = g.createRadialGradient(-1, 0, 2, -1, 0, 15);
+      gl.addColorStop(0, "rgba(255,240,170," + (0.35 + 0.3 * fill).toFixed(3) + ")");
+      gl.addColorStop(1, "rgba(255,240,170,0)");
+      g.fillStyle = gl;
+      g.fillRect(-16, -16, 32, 32);
+      g.fillStyle = "rgba(255,250,220," + (0.5 + 0.5 * fill).toFixed(3) + ")";
+      const k = 3 * fill + 1.5;
+      for (const p of [[-4, -2], [0, 2], [4, -3]]) {
+        g.beginPath();
+        g.moveTo(p[0], p[1] - k); g.lineTo(p[0] + k * 0.6, p[1]); g.lineTo(p[0], p[1] + k); g.lineTo(p[0] - k * 0.6, p[1]);
+        g.closePath(); g.fill();
       }
-      g.fillStyle = "#1e1e1e";
-      g.fillRect(0, -2.5, 18, 5);
-      g.fillStyle = "#4c4c4c";
-      g.fillRect(14, -3.5, 4, 7);
-      if (isBell && (u.cooldown || 0) > 1.0) {
+      g.restore();
+    }
+    if (u.type === "truck" || u.type === "bell") {
+      const vis = this.getVis(u);
+      const tc = this.tcol[u.type + "_" + u.side];
+      g.save();
+      g.translate(u.x, u.y);
+      g.rotate(vis.ang);
+      g.translate(-vis.rec * 3, 0);
+      g.drawImage(this.turret, tc * 48, 0, 48, 48, -24, -24, 48, 48);
+      if (u.type === "bell" && (u.cooldown || 0) > 1.0) {
         const gg = g.createRadialGradient(20, 0, 1, 20, 0, 9);
         gg.addColorStop(0, "rgba(180,235,255,0.9)");
         gg.addColorStop(1, "rgba(120,200,255,0)");
@@ -2834,8 +2815,8 @@ const RENDER = {
       }
       g.restore();
     }
-    g.restore();
   },
+
 
   drawSmoke(g) {
     for (const p of this.smoke) {
@@ -2932,6 +2913,533 @@ const RENDER = {
       if (a.x < -5) a.x = W + 5;
       if (a.x > W + 5) a.x = -5;
       g.beginPath(); g.arc(a.x, a.y, a.r, 0, Math.PI * 2); g.fill();
+    }
+  },
+
+  blit(g, src, W, H, z) {
+    const SZ = CONFIG.WORLD, cam = INPUT.cam;
+    const hw = W / (2 * z), hh = H / (2 * z);
+    const sx = Math.floor(Math.max(0, cam.x - hw));
+    const sy = Math.floor(Math.max(0, cam.y - hh));
+    const ex = Math.ceil(Math.min(SZ, cam.x + hw));
+    const ey = Math.ceil(Math.min(SZ, cam.y + hh));
+    if (ex <= sx || ey <= sy) return;
+    g.drawImage(src, sx, sy, ex - sx, ey - sy, sx, sy, ex - sx, ey - sy);
+  },
+
+  buildAtlas() {
+    const cell = 64;
+    const keys = ["harvester_1", "harvester_2", "truck_1", "truck_2", "bell_1", "bell_2", "hero_1", "hero_2"];
+    this.cell = cell;
+    this.atlasRow = {};
+    keys.forEach((k, i) => { this.atlasRow[k] = i; });
+    this.atlas = makeCanvas(cell * 16, cell * keys.length);
+    const ag = this.atlas.getContext("2d");
+    keys.forEach((k, row) => {
+      const parts = k.split("_");
+      const type = parts[0], side = parseInt(parts[1], 10);
+      for (let i = 0; i < 16; i++) {
+        ag.save();
+        ag.translate(i * cell + cell / 2, row * cell + cell / 2);
+        if (type === "hero") this.drawHeroLocal(ag, side, i * Math.PI * 2 / 16);
+        else this.drawBodyLocal(ag, type, side, i * Math.PI * 2 / 16);
+        ag.restore();
+      }
+    });
+    const tkeys = ["truck_1", "truck_2", "bell_1", "bell_2"];
+    this.tcol = {};
+    tkeys.forEach((k, i) => { this.tcol[k] = i; });
+    this.turret = makeCanvas(48 * tkeys.length, 48);
+    const tg = this.turret.getContext("2d");
+    tkeys.forEach((k, i) => {
+      const parts = k.split("_");
+      tg.save();
+      tg.translate(i * 48 + 24, 24);
+      this.drawTurretLocal(tg, parts[0], parseInt(parts[1], 10));
+      tg.restore();
+    });
+  },
+
+  factionPal(side) {
+    return side === 1
+      ? { base: "#2d6fe0", light: "#9ad0ff", dark: "#0b2358", accent: "#bfe4ff", edge: "#051235" }
+      : { base: "#b8232e", light: "#ff9a86", dark: "#3e0a10", accent: "#ffd0a0", edge: "#1a0306" };
+  },
+
+  // направление света (-0.7,-0.7) с северо-запада переведено в локальные координаты корпуса с углом a
+  lightLocal(a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return { x: -0.7 * c - 0.7 * s, y: 0.7 * s - 0.7 * c };
+  },
+
+  drawBodyLocal(g, type, side, a) {
+    g.rotate(a);
+    const lv = this.lightLocal(a);
+    const pal = this.factionPal(side);
+    const L = type === "harvester" ? 34 : 30;
+    const R = 18;
+    if (type === "truck") {
+      for (const sx of [-L * 0.32, L * 0.32]) for (const sy of [-11, 11]) {
+        g.fillStyle = "#101010";
+        g.beginPath(); g.ellipse(sx, sy, 5, 3.4, 0, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = "#000"; g.lineWidth = 1; g.stroke();
+      }
+    } else {
+      for (const sy of [-12, 8]) {
+        g.fillStyle = "#121212";
+        g.fillRect(-L / 2, sy, L, 5);
+        g.fillStyle = "#3a3a3a";
+        for (let x = -L / 2 + 1; x < L / 2 - 2; x += 6) g.fillRect(x, sy, 2, 5);
+        g.strokeStyle = "rgba(0,0,0,0.9)"; g.lineWidth = 1;
+        g.strokeRect(-L / 2 + 0.5, sy + 0.5, L - 1, 4);
+      }
+    }
+    const hull = () => {
+      g.beginPath();
+      g.moveTo(-L / 2 + 2, -9); g.lineTo(L / 2 - 8, -9); g.lineTo(L / 2, -3);
+      g.lineTo(L / 2, 3); g.lineTo(L / 2 - 8, 9); g.lineTo(-L / 2 + 2, 9);
+      g.closePath();
+    };
+    hull();
+    const hg = g.createLinearGradient(lv.x * R, lv.y * R, -lv.x * R, -lv.y * R);
+    hg.addColorStop(0, pal.light);
+    hg.addColorStop(0.5, pal.base);
+    hg.addColorStop(1, pal.dark);
+    g.fillStyle = hg;
+    g.fill();
+    g.fillStyle = "rgba(0,0,0,0.28)";
+    g.beginPath();
+    g.moveTo(L / 2 - 8, -9); g.lineTo(L / 2, -3); g.lineTo(L / 2, 3); g.lineTo(L / 2 - 8, 9);
+    g.closePath(); g.fill();
+    g.strokeStyle = "rgba(255,255,255,0.5)"; g.lineWidth = 1.2;
+    g.beginPath(); g.moveTo(-L / 2 + 3, -7.5); g.lineTo(L / 2 - 10, -7.5); g.stroke();
+    g.fillStyle = pal.accent;
+    g.fillRect(-L / 2 + 4, -1.5, L - 16, 3);
+    g.fillStyle = "rgba(10,10,14,0.7)";
+    for (let x = -L / 2 + 5; x < L / 2 - 10; x += 7) { g.fillRect(x, -6, 1.5, 1.5); g.fillRect(x, 4.5, 1.5, 1.5); }
+    hull();
+    g.strokeStyle = pal.edge; g.lineWidth = 1; g.stroke();
+    if (type === "harvester") {
+      g.fillStyle = side === 1 ? "#c9a94e" : "#9a6a3a";
+      g.fillRect(-8, -7, 14, 14);
+      g.strokeStyle = "#1a1408"; g.lineWidth = 1;
+      g.strokeRect(-8.5, -7.5, 15, 15);
+      g.fillStyle = "rgba(0,0,0,0.3)";
+      g.fillRect(-8, 3, 14, 4);
+    }
+  },
+
+  drawHeroLocal(g, side, a) {
+    g.rotate(a);
+    const lv = this.lightLocal(a);
+    const enemy = side === 2;
+    const cloak = enemy ? PAL.enemyCloak : PAL.heroCloak;
+    const trim = enemy ? "#ffa64a" : "#f2d37a";
+    const R = 14;
+    const cg = g.createLinearGradient(lv.x * R, lv.y * R, -lv.x * R, -lv.y * R);
+    cg.addColorStop(0, enemy ? "#b04a36" : "#4a6fb0");
+    cg.addColorStop(0.55, cloak);
+    cg.addColorStop(1, "#0c1222");
+    g.fillStyle = cg;
+    g.beginPath(); g.arc(0, 0, 13, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = trim; g.lineWidth = 1.5;
+    g.beginPath(); g.arc(0, 0, 12.5, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = "#6f7d8c";
+    g.beginPath(); g.ellipse(0, 0, 6, 5, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#e3c7a2";
+    g.beginPath(); g.arc(3, 0, 4, 0, Math.PI * 2); g.fill();
+    g.fillStyle = enemy ? "#1a1412" : "#1d2332";
+    g.beginPath(); g.arc(3, 0, 3, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = "#c9a94e"; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(4, -7); g.lineTo(15, -9); g.stroke();
+    g.fillStyle = enemy ? PAL.ember : "#fff1b0";
+    g.beginPath(); g.arc(16, -9.5, 2.6, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = "#07060a"; g.lineWidth = 1;
+    g.beginPath(); g.arc(0, 0, 13, 0, Math.PI * 2); g.stroke();
+  },
+
+  drawTurretLocal(g, type, side) {
+    const pal = this.factionPal(side);
+    if (type === "bell") {
+      const bg = g.createRadialGradient(-2, -3, 1, 0, 0, 11);
+      bg.addColorStop(0, PAL.copperL);
+      bg.addColorStop(0.6, PAL.copper);
+      bg.addColorStop(1, PAL.copperD);
+      g.fillStyle = bg;
+      g.beginPath(); g.arc(0, 0, 9, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = "rgba(160,230,255,0.7)"; g.lineWidth = 1;
+      g.beginPath(); g.arc(0, 0, 11, 0, Math.PI * 2); g.stroke();
+    } else {
+      const tg = g.createRadialGradient(-2, -3, 1, 0, 0, 9);
+      tg.addColorStop(0, "#5a5a5a");
+      tg.addColorStop(1, "#1e1e1e");
+      g.fillStyle = tg;
+      g.beginPath(); g.arc(0, 0, 8, 0, Math.PI * 2); g.fill();
+    }
+    g.fillStyle = "#1e1e1e";
+    g.fillRect(0, -2.5, 20, 5);
+    g.fillStyle = "#4c4c4c";
+    g.fillRect(15, -3.5, 5, 7);
+    g.fillStyle = pal.accent;
+    g.fillRect(-2, -1, 3, 2);
+    g.strokeStyle = "#07060a"; g.lineWidth = 1;
+    g.beginPath(); g.arc(0, 0, 8, 0, Math.PI * 2); g.stroke();
+  },
+
+  scorch(g, b, x, ry, w, h) {
+    const rnd = mulberry32((b.id || 0) * 13 + 1);
+    for (let i = 0; i < 5; i++) {
+      const px = x + 10 + rnd() * (w - 20), py = ry + 10 + rnd() * (h - 20), r = 7 + rnd() * 10;
+      const gr = g.createRadialGradient(px, py, 1, px, py, r);
+      gr.addColorStop(0, "rgba(10,8,6,0.85)");
+      gr.addColorStop(1, "rgba(10,8,6,0)");
+      g.fillStyle = gr;
+      g.fillRect(px - r, py - r, r * 2, r * 2);
+    }
+  },
+
+  drawRuin(g, r) {
+    const T = CONFIG.TILE;
+    const age = this.clock - r.born;
+    const sink = Math.min(age, 10) * 0.8;
+    const alpha = age < 6 ? 1 : Math.max(0, 1 - (age - 6) / 4);
+    if (alpha <= 0) return;
+    const x = r.tx * T, y = r.ty * T, w = r.w * T, h = r.h * T;
+    const rnd = mulberry32(r.seed);
+    g.save();
+    g.globalAlpha = alpha;
+    g.translate(0, sink);
+    g.fillStyle = "rgba(0,0,0,0.3)";
+    g.fillRect(x + 6, y + 6, w, h);
+    g.fillStyle = "#2a2622";
+    g.fillRect(x, y, w, h);
+    for (let i = 0; i < 16; i++) {
+      const px = x + rnd() * w, py = y + rnd() * h, s = 4 + rnd() * 9;
+      g.fillStyle = rnd() < 0.5 ? "#5a544b" : "#3a3530";
+      g.beginPath();
+      g.moveTo(px, py); g.lineTo(px + s, py + s * 0.3); g.lineTo(px + s * 0.4, py + s);
+      g.closePath(); g.fill();
+    }
+    g.strokeStyle = "#8a8378"; g.lineWidth = 2;
+    for (let i = 0; i < 5; i++) {
+      const px = x + rnd() * w, py = y + rnd() * h;
+      g.beginPath(); g.moveTo(px, py); g.lineTo(px, py - 6 - rnd() * 6); g.stroke();
+    }
+    g.strokeStyle = "rgba(0,0,0,0.6)"; g.lineWidth = 1;
+    g.strokeRect(x, y, w, h);
+    g.restore();
+  },
+
+  drawBrackets(g, x0, y0, x1, y1, k) {
+    const c = 9 * k;
+    const corners = [[x0, y0, 1, 1], [x1, y0, -1, 1], [x0, y1, 1, -1], [x1, y1, -1, -1]];
+    g.strokeStyle = "#c6ff4a";
+    g.lineWidth = 2 * k;
+    for (const cn of corners) {
+      const px = cn[0], py = cn[1], dx = cn[2], dy = cn[3];
+      g.beginPath();
+      g.moveTo(px + dx * c, py); g.lineTo(px, py); g.lineTo(px, py + dy * c);
+      g.stroke();
+    }
+    g.strokeStyle = "#ffd24a";
+    g.lineWidth = 1 * k;
+    const ci = c - 2 * k, off = 3 * k;
+    for (const cn of corners) {
+      const px = cn[0] + cn[2] * off, py = cn[1] + cn[3] * off, dx = cn[2], dy = cn[3];
+      g.beginPath();
+      g.moveTo(px + dx * ci, py); g.lineTo(px, py); g.lineTo(px, py + dy * ci);
+      g.stroke();
+    }
+  },
+
+  hpBar(g, x, y, w, ratio) {
+    const N = Math.max(4, Math.round(w / 6));
+    const gap = 1, segW = (w - (N - 1) * gap) / N;
+    const r = Math.max(0, Math.min(1, ratio));
+    const col = r > 0.5 ? "#5ce05c" : r > 0.25 ? "#f0d24a" : "#f04a3a";
+    g.fillStyle = "rgba(0,0,0,0.85)";
+    g.fillRect(x - 1, y - 1, w + 2, 7);
+    for (let i = 0; i < N; i++) {
+      const on = (i + 0.5) / N <= r;
+      g.fillStyle = on ? col : "rgba(60,60,60,0.9)";
+      g.fillRect(x + i * (segW + gap), y, segW, 5);
+    }
+  },
+
+  onOrderClick(e) {
+    if (e.button !== 2) return;
+    if (INPUT.placing || INPUT.aimingQ || INPUT.aimingSuper || !INPUT.started) return;
+    if (!INPUT.selection.some(s => s.hp > 0 && s.speed !== undefined)) return;
+    const r = this.canvas.getBoundingClientRect();
+    const w = INPUT.toWorld(e.clientX - r.left, e.clientY - r.top);
+    const T = CONFIG.TILE;
+    const enemyUnit = SIM.units.some(u => u.side === 2 && u.hp > 0 && Math.hypot(u.x - w.x, u.y - w.y) < 30);
+    const enemyB = SIM.buildings.some(b => b.side === 2 && b.hp > 0 &&
+      Math.abs(b.x - w.x) <= b.w * T / 2 && Math.abs(b.y - w.y) <= b.h * T / 2);
+    this.orders.push({ x: w.x, y: w.y, t: 0, ttl: 0.6, attack: enemyUnit || enemyB });
+  },
+
+  observeEvents() {
+    if (SIM.time < this.lastSimTime - 0.01) this.resetLive();
+    this.lastSimTime = SIM.time;
+    const T = CONFIG.TILE;
+    const seenU = new Set();
+    for (const u of SIM.units) {
+      seenU.add(u.id);
+      const p = this.prevU.get(u.id);
+      if (p) {
+        if ((u.cooldown || 0) > p.cd + 0.05 && (u.dmg || 0) > 0) this.onFire(u);
+        if (p.hp - u.hp > 0.5) this.addSpark(u.x, u.y, 2);
+        const vehicle = u.type === "harvester" || u.type === "truck" || u.type === "bell";
+        const moved = Math.hypot(u.x - p.x, u.y - p.y);
+        if (vehicle && moved > 0.4 && moved < 30) this.stampTrack(p.x, p.y, u.x, u.y);
+      }
+      this.prevU.set(u.id, {
+        x: u.x, y: u.y, hp: u.hp, cd: u.cooldown || 0, type: u.type, side: u.side,
+        hero: !!(u.isHero || u.isEnemyHero)
+      });
+    }
+    for (const [id, p] of this.prevU) {
+      if (seenU.has(id)) continue;
+      this.onUnitDeath(p);
+      this.prevU.delete(id);
+    }
+    const seenB = new Set();
+    for (const b of SIM.buildings) {
+      seenB.add(b.id);
+      const p = this.prevB.get(b.id);
+      if (p) {
+        if (b.type === "tesla" && (b.cooldown || 0) > p.cd + 0.05) {
+          this.shake = Math.max(this.shake, 2.5);
+          this.addSpark(b.x, b.ty * T - 50, 3);
+        }
+        if (p.hp - b.hp > 0.5) this.addSpark(b.x, b.y, 3);
+      }
+      this.prevB.set(b.id, {
+        id: b.id, type: b.type, side: b.side, tx: b.tx, ty: b.ty, w: b.w, h: b.h,
+        x: b.x, y: b.y, hp: b.hp, maxHp: b.maxHp, cd: b.cooldown || 0
+      });
+    }
+    for (const [id, p] of this.prevB) {
+      if (seenB.has(id)) continue;
+      this.onBuildingDeath(p);
+      this.prevB.delete(id);
+    }
+    for (const e of SIM.effects) {
+      if (this.seenFx.has(e)) continue;
+      this.seenFx.add(e);
+      if (e.type === "arc") {
+        this.shake = Math.max(this.shake, 2.5);
+        this.addSpark(e.x2, e.y2, 4);
+      } else if (e.type === "super") {
+        this.shake = Math.max(this.shake, 4);
+        this.crater(e.x, e.y, 170, true);
+        this.fx.push({ type: "boom", x: e.x, y: e.y, r: 170, t: 0, ttl: 0.6 });
+      }
+    }
+  },
+
+  onFire(u) {
+    const vis = this.getVis(u);
+    const dir = u.turret !== undefined ? u.turret : (u.angle || 0);
+    const mx = u.x + Math.cos(dir) * 16, my = u.y + Math.sin(dir) * 16;
+    this.fx.push({ type: "flash", x: mx, y: my, t: 0, ttl: 0.08 });
+    vis.rec = 1;
+    const tg = u.target;
+    if (tg && tg.hp > 0) {
+      this.fx.push({ type: "trail", x1: mx, y1: my, x2: tg.x, y2: tg.y, t: 0, ttl: 0.35 });
+      if (u.dmgType === "shell") {
+        for (let k = 1; k <= 3; k++) {
+          const f = k / 4;
+          this.puff(mx + (tg.x - mx) * f, my + (tg.y - my) * f, 1);
+        }
+      }
+    }
+  },
+
+  onUnitDeath(p) {
+    const vehicle = p.type === "harvester" || p.type === "truck" || p.type === "bell" || p.hero;
+    if (vehicle) this.wreck(p.x, p.y);
+    this.crater(p.x, p.y, p.hero ? 34 : 18, false);
+    this.fx.push({ type: "boom", x: p.x, y: p.y, r: p.hero ? 46 : 24, t: 0, ttl: 0.45 });
+    this.shake = Math.max(this.shake, p.hero ? 3 : 2);
+  },
+
+  onBuildingDeath(p) {
+    const T = CONFIG.TILE;
+    const rad = Math.max(p.w, p.h) * T * 0.6;
+    this.ruins.push({
+      id: p.id, type: p.type, side: p.side, tx: p.tx, ty: p.ty, w: p.w, h: p.h,
+      x: p.x, y: p.y, born: this.clock, seed: (p.id || 0) * 7 + 3
+    });
+    this.crater(p.x, p.y, rad, true);
+    this.fx.push({ type: "boom", x: p.x, y: p.y, r: rad, t: 0, ttl: 0.7 });
+    for (let k = 0; k < 7; k++) {
+      this.puff(p.x + (Math.random() - 0.5) * p.w * T, p.y + (Math.random() - 0.5) * p.h * T, 2);
+    }
+    this.addSpark(p.x, p.y, 10);
+    this.shake = Math.max(this.shake, 4);
+  },
+
+  crater(x, y, r, heavy) {
+    const g = this.decalG;
+    const gr = g.createRadialGradient(x, y, r * 0.2, x, y, r);
+    gr.addColorStop(0, heavy ? "rgba(8,6,4,0.85)" : "rgba(8,6,4,0.7)");
+    gr.addColorStop(0.7, "rgba(20,16,12,0.45)");
+    gr.addColorStop(1, "rgba(20,16,12,0)");
+    g.fillStyle = gr;
+    g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    for (let i = 0; i < 10; i++) {
+      const a = Math.random() * Math.PI * 2, d = r * (0.6 + Math.random() * 0.5);
+      g.fillStyle = "rgba(12,10,8,0.55)";
+      g.beginPath(); g.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, 1 + Math.random() * 2.5, 0, Math.PI * 2); g.fill();
+    }
+  },
+
+  wreck(x, y) {
+    const g = this.decalG;
+    g.fillStyle = "rgba(22,20,18,0.75)";
+    g.beginPath(); g.ellipse(x, y, 15, 9, Math.random() * 3, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "rgba(70,44,20,0.45)";
+    g.beginPath(); g.ellipse(x + 3, y - 2, 6, 4, 0, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = "rgba(10,10,10,0.6)"; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(x - 10, y + 6); g.lineTo(x + 8, y - 6); g.stroke();
+  },
+
+  stampTrack(x1, y1, x2, y2) {
+    const g = this.trackG;
+    const dx = x2 - x1, dy = y2 - y1;
+    const d = Math.hypot(dx, dy) || 1;
+    const nx = -dy / d * 6, ny = dx / d * 6;
+    g.strokeStyle = "rgba(16,13,10,0.42)";
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(x1 + nx, y1 + ny); g.lineTo(x2 + nx, y2 + ny);
+    g.moveTo(x1 - nx, y1 - ny); g.lineTo(x2 - nx, y2 - ny);
+    g.stroke();
+  },
+
+  // следы гусениц затухают; воронки и гарь остаются
+  updateDecals(dt) {
+    this.decayT -= dt;
+    if (this.decayT > 0) return;
+    this.decayT = 0.5;
+    const g = this.trackG;
+    g.save();
+    g.globalCompositeOperation = "destination-out";
+    g.fillStyle = "rgba(0,0,0,0.035)";
+    g.fillRect(0, 0, this.tracks.width, this.tracks.height);
+    g.restore();
+  },
+
+  updateFx(dt) {
+    for (let i = this.fx.length - 1; i >= 0; i--) {
+      const f = this.fx[i];
+      f.t += dt;
+      if (f.t >= f.ttl) this.fx.splice(i, 1);
+    }
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const s = this.sparks[i];
+      s.life += dt;
+      s.vy += 90 * dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      if (s.life >= s.ttl) this.sparks.splice(i, 1);
+    }
+    for (let i = this.orders.length - 1; i >= 0; i--) {
+      const o = this.orders[i];
+      o.t += dt;
+      if (o.t >= o.ttl) this.orders.splice(i, 1);
+    }
+    for (let i = this.ruins.length - 1; i >= 0; i--) {
+      const r = this.ruins[i];
+      if (this.clock - r.born > 10) {
+        this.bakeRuin(r);
+        this.ruins.splice(i, 1);
+      }
+    }
+  },
+
+  bakeRuin(r) {
+    const T = CONFIG.TILE;
+    const g = this.decalG;
+    g.fillStyle = "rgba(28,24,20,0.55)";
+    g.fillRect(r.tx * T, r.ty * T, r.w * T, r.h * T);
+  },
+
+  addSpark(x, y, n) {
+    for (let i = 0; i < n; i++) {
+      if (this.sparks.length > 200) return;
+      this.sparks.push({
+        x: x, y: y, vx: (Math.random() - 0.5) * 120, vy: -(40 + Math.random() * 90),
+        life: 0, ttl: 0.35 + Math.random() * 0.3
+      });
+    }
+  },
+
+  // башня плавно доворачивается к цели; отдача после выстрела гаснет
+  getVis(u) {
+    let v = this.visMap.get(u);
+    const target = u.turret !== undefined ? u.turret : (u.angle || 0);
+    if (!v) {
+      v = { ang: target, rec: 0 };
+      this.visMap.set(u, v);
+    }
+    let diff = (target - v.ang) % (Math.PI * 2);
+    if (diff > Math.PI) diff -= Math.PI * 2;
+    if (diff < -Math.PI) diff += Math.PI * 2;
+    v.ang += diff * Math.min(1, this.dt * 9);
+    v.rec = Math.max(0, v.rec - this.dt * 6);
+    return v;
+  },
+
+  drawFx(g) {
+    for (const f of this.fx) {
+      const k = Math.min(1, f.t / f.ttl), a = 1 - k;
+      if (f.type === "flash") {
+        const gr = g.createRadialGradient(f.x, f.y, 0, f.x, f.y, 10);
+        gr.addColorStop(0, "rgba(255,255,255," + a.toFixed(3) + ")");
+        gr.addColorStop(1, "rgba(255,240,180,0)");
+        g.fillStyle = gr;
+        g.beginPath(); g.arc(f.x, f.y, 10, 0, Math.PI * 2); g.fill();
+      } else if (f.type === "trail") {
+        g.strokeStyle = "rgba(235,235,225," + (0.55 * a).toFixed(3) + ")";
+        g.lineWidth = 2;
+        g.beginPath(); g.moveTo(f.x1, f.y1); g.lineTo(f.x2, f.y2); g.stroke();
+      } else if (f.type === "boom") {
+        const rr = Math.max(1, f.r * (0.25 + k * 0.95));
+        const gr = g.createRadialGradient(f.x, f.y, rr * 0.2, f.x, f.y, rr);
+        gr.addColorStop(0, "rgba(255,220,140," + (0.65 * a).toFixed(3) + ")");
+        gr.addColorStop(1, "rgba(255,120,40,0)");
+        g.fillStyle = gr;
+        g.beginPath(); g.arc(f.x, f.y, rr, 0, Math.PI * 2); g.fill();
+      }
+    }
+    for (const s of this.sparks) {
+      const a = 1 - s.life / s.ttl;
+      g.fillStyle = "rgba(255,210,120," + a.toFixed(3) + ")";
+      g.fillRect(s.x - 1, s.y - 1, 2.4, 2.4);
+    }
+  },
+
+  // сходящееся кольцо приказа: зелёное — ход, красное — атака
+  drawOrders(g) {
+    for (const o of this.orders) {
+      const k = o.t / o.ttl;
+      const r = 26 * (1 - k) + 5;
+      const col = o.attack ? "255,80,64" : "130,255,110";
+      const a = 1 - k * 0.5;
+      g.strokeStyle = "rgba(" + col + "," + a.toFixed(3) + ")";
+      g.lineWidth = 2;
+      g.beginPath(); g.arc(o.x, o.y, r, 0, Math.PI * 2); g.stroke();
+      g.beginPath();
+      g.moveTo(o.x - r * 0.5, o.y); g.lineTo(o.x - r * 0.2, o.y);
+      g.moveTo(o.x + r * 0.2, o.y); g.lineTo(o.x + r * 0.5, o.y);
+      g.moveTo(o.x, o.y - r * 0.5); g.lineTo(o.x, o.y - r * 0.2);
+      g.moveTo(o.x, o.y + r * 0.2); g.lineTo(o.x, o.y + r * 0.5);
+      g.stroke();
+      g.fillStyle = "rgba(" + col + "," + (0.6 * a).toFixed(3) + ")";
+      g.beginPath(); g.arc(o.x, o.y, 2.5, 0, Math.PI * 2); g.fill();
     }
   },
 
