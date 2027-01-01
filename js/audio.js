@@ -16,9 +16,16 @@ export const AUDIO = {
     try {
       this.ctx = new AC();
       this.ready = true;
+      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
     } catch {
       this.ready = false;
     }
+  },
+
+  // Если браузер всё ещё держит контекст на паузе, будим его перед звуком.
+  wake() {
+    if (!this.ctx) { this.unlock(); return; }
+    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
   },
 
   toggle() {
@@ -28,7 +35,7 @@ export const AUDIO = {
 
   // Двухоператорный FM-голос: модулятор управляет частотой несущей.
   fm(freq, modFreq, modIndex, dur, type = 'square', vol = 0.08, slide = 1) {
-    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    if (this.muted || !this.ctx || this.ctx.state === 'closed') return;
     const t = this.ctx.currentTime;
     const carrier = this.ctx.createOscillator();
     const mod = this.ctx.createOscillator();
@@ -55,7 +62,7 @@ export const AUDIO = {
   },
 
   noise(dur, vol = 0.05) {
-    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    if (this.muted || !this.ctx || this.ctx.state === 'closed') return;
     const sr = this.ctx.sampleRate;
     const len = Math.max(1, Math.floor(sr * dur));
     const buf = this.ctx.createBuffer(1, len, sr);
@@ -73,6 +80,7 @@ export const AUDIO = {
 
   play(name) {
     if (!this.ready || this.muted) return;
+    this.wake();
     switch (name) {
       case 'click':
         this.fm(620, 180, 40, 0.045, 'square', 0.04);

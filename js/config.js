@@ -160,4 +160,3 @@ export const START_DEW = 420;
 export const START_AMBER = 60;
 export const AI_INTERVAL = 42;
 export const WAVE_INTERVAL = 55;
-export const TICKER_SPEED = 34;

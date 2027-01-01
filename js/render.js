@@ -5,7 +5,7 @@
 import {
   VIEW_W, VIEW_H, PANEL_X, PANEL_W, PLAY_W, PLAY_H,
   MAP_W, MAP_H, TILE, WORLD_W, WORLD_H,
-  UNIT, BUILDING, FACTION, BUILD_ORDER, RES_SHORT, TICKER_SPEED
+  UNIT, BUILDING, FACTION, BUILD_ORDER, RES_SHORT
 } from './config.js';
 import { css, P } from './palette.js';
 import { getSprite } from './sprites.js';

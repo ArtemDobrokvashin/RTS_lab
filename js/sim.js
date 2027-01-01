@@ -966,6 +966,6 @@ export const SIM = {
     this.updateAI(step);
     if (this.radio.ttl > 0) this.radio.ttl -= step;
     if (this.alertTtl > 0) this.alertTtl -= step;
-    this.ticker.offset = (this.ticker.offset + 14 * step) % Math.max(1, this.ticker.text.length * 4);
+    this.ticker.offset = (this.ticker.offset + 56 * step) % Math.max(1, this.ticker.text.length * 4);
   }
 };

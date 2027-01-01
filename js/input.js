@@ -1,6 +1,6 @@
 // Ввод: выделение рамкой, приказы ПКМ, способности, группы, камера и миникарта.
 
-import { PLAY_W, PLAY_H, VIEW_W, VIEW_H, TILE, WORLD_W, WORLD_H, UNIT } from './config.js';
+import { PLAY_W, PLAY_H, VIEW_W, VIEW_H, TILE, UNIT } from './config.js';
 import { SIM } from './sim.js';
 import { RENDER } from './render.js';
 import { AUDIO } from './audio.js';
@@ -202,6 +202,7 @@ export const INPUT = {
   onKeyDown(ev) {
     const k = ev.key.toLowerCase();
     keys.add(k);
+    AUDIO.unlock();
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) ev.preventDefault();
     if (RENDER.screen === 'start') {
       if (k === '1') { SIM.start('termite'); RENDER.screen = 'game'; AUDIO.unlock(); }

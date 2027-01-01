@@ -4,7 +4,6 @@ import { FIXED_DT, MAX_DT } from './config.js';
 import { SIM } from './sim.js';
 import { RENDER } from './render.js';
 import { INPUT } from './input.js';
-import { AUDIO } from './audio.js';
 
 const canvas = document.getElementById('screen');
 RENDER.init(canvas);
@@ -39,6 +38,3 @@ function frame(now) {
 }
 
 requestAnimationFrame(frame);
-
-// Горячие клавиши и отладка не требуют внешних зависимостей.
-window.__RTS = { SIM, RENDER, INPUT, AUDIO };
