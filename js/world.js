@@ -1,4 +1,4 @@
-// Карта подоконника: 48 x 36 тайлов по 16 логических пикселей.
+// Карта подоконника: 48 x 36 тайлов по 24 логических пикселя (мир 1152 x 864).
 // Сухой паркет, трещины, плинтус, влажный мох у окна, капли Росы,
 // кристаллы рафинада и наплывы Янтарной Смолы.
 
@@ -72,8 +72,8 @@ export function createWorld(seed = 1988) {
     resources.push({
       id: nextId++,
       tx, ty,
-      x: tx * TILE + 8,
-      y: ty * TILE + 8,
+      x: tx * TILE + TILE / 2,
+      y: ty * TILE + TILE / 2,
       kind,
       res: kind === 'amber' ? RES.AMBER : RES.DEW,
       amount,
@@ -118,8 +118,8 @@ function worldStub(tiles) {
   return { tiles };
 }
 
-// Строит статичный тайловый слой один раз при старте: 16-битный паркет без сглаживания.
-// Тёмный шов лежит в верхних 6 px доски, светлая кромка — в нижних.
+// Строит статичный тайловый слой один раз при старте: тайл 24x24, без сглаживания.
+// Доски паркета: тёмный шов сверху, тело доски 20 px, светлая кромка снизу.
 export function buildTerrainCanvas(world) {
   const c = document.createElement('canvas');
   c.width = WORLD_W;
@@ -134,76 +134,87 @@ export function buildTerrainCanvas(world) {
       const x = tx * TILE;
       const y = ty * TILE;
       if (t === T.SKIRTING) {
-        // Плинтус: вертикальная доска с фаской и тёмным стыком.
+        // Плинтус: вертикальная доска с фаской, тёмным стыком и нижней тенью.
         g.fillStyle = css(P.OCHRE_DARK);
         g.fillRect(x, y, TILE, TILE);
         g.fillStyle = css(P.OCHRE);
-        g.fillRect(x, y, TILE, 4);
+        g.fillRect(x, y, TILE, 6);
         g.fillStyle = css(P.OCHRE_LIGHT);
         g.fillRect(x, y + 1, TILE, 1);
-        g.fillStyle = css(P.CRACK);
         g.fillRect(x, y + 5, TILE, 1);
-        g.fillStyle = css(P.SHADOW);
-        g.fillRect(x, y + 15, TILE, 1);
         g.fillStyle = css(P.CRACK);
-        g.fillRect(x + (tx % 2 ? 3 : 11), y + 7, 1, 7);
+        g.fillRect(x, y + 7, TILE, 1);
+        g.fillStyle = css(P.SHADOW);
+        g.fillRect(x, y + TILE - 2, TILE, 2);
+        g.fillStyle = css(P.CRACK);
+        g.fillRect(x + (tx % 2 ? 4 : 17), y + 10, 1, 11);
+        g.fillStyle = css(P.OCHRE_LIGHT);
+        g.fillRect(x + (tx % 2 ? 5 : 18), y + 10, 1, 5);
         continue;
       }
       if (t === T.SILL) {
-        // Светлая подоконная плита.
+        // Светлая подоконная плита с бликом и швом.
         g.fillStyle = css(P.SUGAR_DARK);
         g.fillRect(x, y, TILE, TILE);
         g.fillStyle = css(P.SUGAR);
-        g.fillRect(x, y + 3, TILE, 8);
+        g.fillRect(x, y + 5, TILE, 12);
         g.fillStyle = css(P.SUGAR_LIGHT);
-        g.fillRect(x + 1, y + 3, TILE - 2, 1);
+        g.fillRect(x + 1, y + 5, TILE - 2, 1);
+        g.fillRect(x + 3, y + 9, 6, 1);
         g.fillStyle = css(P.CRACK);
-        g.fillRect(x, y + 11, TILE, 1);
+        g.fillRect(x, y + 17, TILE, 1);
         g.fillStyle = css(P.SHADOW);
-        g.fillRect(x, y + 15, TILE, 1);
+        g.fillRect(x, y + TILE - 2, TILE, 2);
+        g.fillStyle = css(P.SUGAR_DARK);
+        g.fillRect(x + 12, y + 6, 1, 11);
         continue;
       }
       if (t === T.MOSS) {
         g.fillStyle = css(P.MOSS_DARK);
         g.fillRect(x, y, TILE, TILE);
-        for (let i = 0; i < 8; i++) {
-          const mx = x + Math.floor(rnd() * 14);
-          const my = y + Math.floor(rnd() * 15);
+        for (let i = 0; i < 16; i++) {
+          const mx = x + Math.floor(rnd() * 21);
+          const my = y + Math.floor(rnd() * 23);
           g.fillStyle = css(rnd() < 0.6 ? P.MOSS : P.MOSS_LIGHT);
           g.fillRect(mx, my, 2, 1);
         }
         g.fillStyle = css(P.MOSS);
-        g.fillRect(x, y + 7, TILE, 1);
+        g.fillRect(x, y + 11, TILE, 1);
+        for (let i = 0; i < 4; i++) {
+          g.fillRect(x + Math.floor(rnd() * 20), y + Math.floor(rnd() * 22), 1, 2);
+        }
         continue;
       }
       // Доски паркета: тёмный шов сверху, тело доски, светлая кромка снизу.
       g.fillStyle = css(P.CRACK);
       g.fillRect(x, y, TILE, TILE);
       g.fillStyle = css(t === T.PARQUET_LIGHT ? P.OCHRE : P.OCHRE_DARK);
-      g.fillRect(x, y + 1, TILE, 13);
+      g.fillRect(x, y + 1, TILE, 21);
       if (t === T.PARQUET_LIGHT) {
         g.fillStyle = css(P.OCHRE_LIGHT);
-        g.fillRect(x, y + 12, TILE, 1);
-        g.fillRect(x + 1, y + 2, TILE - 2, 1);
+        g.fillRect(x, y + 19, TILE, 1);
+        g.fillRect(x + 1, y + 3, TILE - 2, 1);
       } else {
         g.fillStyle = css(P.OCHRE);
-        g.fillRect(x, y + 13, TILE, 1);
+        g.fillRect(x, y + 20, TILE, 1);
       }
       g.fillStyle = css(P.CRACK);
-      g.fillRect(x, y + 7, TILE, 1);
-      if ((tx + ty) % 2 === 0) g.fillRect(x + 7, y, 1, 7);
-      else g.fillRect(x + 12, y + 8, 1, 8);
-      for (let i = 0; i < 2; i++) {
+      g.fillRect(x, y + 11, TILE, 1);
+      if ((tx + ty) % 2 === 0) g.fillRect(x + 11, y, 1, 11);
+      else g.fillRect(x + 18, y + 12, 1, 12);
+      for (let i = 0; i < 3; i++) {
         g.fillStyle = css(t === T.PARQUET_LIGHT ? P.OCHRE : P.OCHRE_DARK);
-        g.fillRect(x + Math.floor(rnd() * 13), y + 2 + Math.floor(rnd() * 10), 2, 1);
+        g.fillRect(x + Math.floor(rnd() * 20), y + 3 + Math.floor(rnd() * 16), 2, 1);
       }
       if (t === T.CRACKED) {
         g.fillStyle = css(P.CRACK);
-        g.fillRect(x + 3, y + 2, 1, 5);
-        g.fillRect(x + 4, y + 6, 1, 4);
-        g.fillRect(x + 10, y + 10, 4, 1);
+        g.fillRect(x + 5, y + 3, 1, 7);
+        g.fillRect(x + 6, y + 9, 1, 6);
+        g.fillRect(x + 15, y + 15, 6, 1);
+        g.fillRect(x + 14, y + 16, 1, 4);
         g.fillStyle = css(P.INK);
-        g.fillRect(x + 3, y + 6, 1, 1);
+        g.fillRect(x + 5, y + 10, 1, 1);
+        g.fillRect(x + 15, y + 14, 1, 1);
       }
     }
   }

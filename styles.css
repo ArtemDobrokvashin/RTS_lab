@@ -1,4 +1,4 @@
-/* Плинтус: Сводка Генштаба — оформление 16-битного терминала */
+/* Плинтус: Сводка Генштаба — буфер 640x360, целочисленный x4 на 2560x1440 */
 
 * {
   box-sizing: border-box;
@@ -30,15 +30,15 @@ body {
 
 #screen {
   display: block;
-  width: min(100vw, calc(100vh * 426 / 240));
-  height: min(100vh, calc(100vw * 240 / 426));
+  width: min(100vw, calc(100vh * 16 / 9));
+  height: min(100vh, calc(100vw * 9 / 16));
   image-rendering: pixelated;
   image-rendering: crisp-edges;
   background: #1b1510;
   border: 0;
   outline: 0;
   cursor: crosshair;
-  box-shadow: 0 0 0 2px #3b3021, 0 0 0 4px #14100c, 0 16px 48px #000000;
+  box-shadow: 0 0 0 2px #3b3021, 0 0 0 4px #14100c, 0 24px 72px #000000;
 }
 
 #screen:focus {

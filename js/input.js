@@ -1,6 +1,6 @@
 // Ввод: выделение рамкой, приказы ПКМ, способности, группы, камера и миникарта.
 
-import { PLAY_W, PLAY_H, VIEW_W, VIEW_H, TILE, UNIT } from './config.js';
+import { PLAY_W, PLAY_H, VIEW_W, VIEW_H, TILE, UNIT, BUILDING, AIR_LIFT, RADIUS } from './config.js';
 import { SIM } from './sim.js';
 import { RENDER } from './render.js';
 import { AUDIO } from './audio.js';
@@ -20,12 +20,16 @@ function screenToWorld(lx, ly) {
 }
 
 function findEntityAt(wx, wy, team = null) {
-  let best = null, bestD = 14 * 14;
+  let best = null, bestD = RADIUS.unitPick * RADIUS.unitPick;
   for (const u of SIM.units) {
     if (u.dead) continue;
     if (team && u.team !== team) continue;
-    const cy = u.y - (u.air ? 13 : 0);
-    const d = (u.x - wx) ** 2 + (cy - wy) ** 2;
+    // Воздушные виды кликаются и по корпусу, и по тени на земле.
+    const cy = u.y - (u.air ? (AIR_LIFT[u.type] || 18) : 0);
+    const d = Math.min(
+      (u.x - wx) ** 2 + (cy - wy) ** 2,
+      u.air ? (u.x - wx) ** 2 + (u.y - wy) ** 2 : Infinity
+    );
     if (d < bestD) { bestD = d; best = u; }
   }
   for (const b of SIM.buildings) {
@@ -157,11 +161,11 @@ export const INPUT = {
 
     if (ev.button !== 0) return;
     if (SIM.place) {
-      const def = SIM.place;
-      const bw = def === 'nest' ? 3 : 2;
-      const tx = Math.floor(world.x / TILE) - Math.floor(bw / 2);
-      const ty = Math.floor(world.y / TILE) - Math.floor(bw / 2);
-      if (SIM.orderBuilding(def, tx, ty, 'player')) SIM.place = null;
+      const kind = SIM.place;
+      const def = BUILDING[kind];
+      const tx = Math.floor(world.x / TILE) - Math.floor(def.w / 2);
+      const ty = Math.floor(world.y / TILE) - Math.floor(def.h / 2);
+      if (SIM.orderBuilding(kind, tx, ty, 'player')) SIM.place = null;
       else AUDIO.play('hit');
       return;
     }
@@ -185,7 +189,7 @@ export const INPUT = {
     if (p.x >= PLAY_W || RENDER.screen !== 'game') return;
     const w0 = { x: d.x0 + SIM.camera.x, y: d.y0 + SIM.camera.y };
     const w1 = { x: d.x1 + SIM.camera.x, y: d.y1 + SIM.camera.y };
-    const big = Math.abs(d.x1 - d.x0) > 4 || Math.abs(d.y1 - d.y0) > 4;
+    const big = Math.abs(d.x1 - d.x0) > 6 || Math.abs(d.y1 - d.y0) > 6;
     const add = ev.shiftKey;
     if (big) {
       const x0 = Math.min(w0.x, w1.x), x1 = Math.max(w0.x, w1.x);
@@ -259,8 +263,8 @@ export const INPUT = {
     if (keys.has('arrowdown') || keys.has('s')) dy += 1;
     if (!dx && !dy) return;
     const len = Math.hypot(dx, dy) || 1;
-    SIM.camera.x += dx / len * 190 * dt;
-    SIM.camera.y += dy / len * 190 * dt;
+    SIM.camera.x += dx / len * RADIUS.screenScroll * dt;
+    SIM.camera.y += dy / len * RADIUS.screenScroll * dt;
     RENDER.clampCamera();
   }
 };

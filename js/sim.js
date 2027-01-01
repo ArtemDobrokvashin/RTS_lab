@@ -3,7 +3,7 @@
 // Фиксированный шаг 1/30 с, таймеры только на dt, без setTimeout/setInterval.
 
 import {
-  FIXED_DT, MAP_W, MAP_H, TILE, WORLD_W, WORLD_H, PLAY_W,
+  FIXED_DT, MAP_W, MAP_H, TILE, WORLD_W, WORLD_H, PLAY_W, PLAY_H, AIR_LIFT, RADIUS,
   UNIT, BUILDING, FACTION, MESSAGE, RES, START_DEW, START_AMBER,
   WAVE_INTERVAL, AI_INTERVAL, damage
 } from './config.js';
@@ -65,14 +65,14 @@ export const SIM = {
     const eHome = this.spawnBuilding('nest', 'enemy', 40, 5);
     for (let i = 0; i < 3; i++) {
       this.spawnUnit(this.workerType('player'), 'player',
-        pHome.x + pHome.w * TILE / 2 + (i - 1) * 15, pHome.y + pHome.h * TILE + 12 + (i % 2) * 10);
+        pHome.x + pHome.w * TILE / 2 + (i - 1) * 23, pHome.y + pHome.h * TILE + 18 + (i % 2) * 15);
       const ew = this.spawnUnit(this.workerType('enemy'), 'enemy',
-        eHome.x + eHome.w * TILE / 2 + (i - 1) * 15, eHome.y - 14 - (i % 2) * 10);
+        eHome.x + eHome.w * TILE / 2 + (i - 1) * 23, eHome.y - 21 - (i % 2) * 15);
       this.aiAssign(ew);
     }
     for (const u of this.units) if (u.team === 'player') this.aiAssign(u);
-    this.camera.x = Math.max(0, Math.min(WORLD_W - PLAY_W, pHome.x - PLAY_W / 2 + 24));
-    this.camera.y = Math.max(0, Math.min(WORLD_H - 240, pHome.y - 120 + 24));
+    this.camera.x = Math.max(0, Math.min(WORLD_W - PLAY_W, pHome.x - PLAY_W / 2 + 36));
+    this.camera.y = Math.max(0, Math.min(WORLD_H - PLAY_H, pHome.y - PLAY_H / 2 + 36));
   },
 
   workerType(team) {
@@ -224,7 +224,7 @@ export const SIM = {
       for (const ally of this.units) {
         if (ally.dead || ally.team !== u.team) continue;
         const dx = ally.x - u.x, dy = ally.y - u.y;
-        if (dx * dx + dy * dy <= u.def.auraRadius * u.def.auraRadius) {
+        if (dx * dx + dy * dy <= (u.def.auraRadius + 6) * (u.def.auraRadius + 6)) {
           ally.huntT = 5;
           ally.huntPenaltyT = 7;
           affected++;
@@ -376,7 +376,7 @@ export const SIM = {
 
   // Ближайший узел ресурсов независимо от типа (для приказа сбора ПКМ).
   nodeAt(x, y) {
-    let best = null, bestD = 24 * 24;
+    let best = null, bestD = RADIUS.nodeClick * RADIUS.nodeClick;
     for (const n of this.world.resources) {
       if (n.amount <= 0) continue;
       const d = (n.x - x) ** 2 + (n.y - y) ** 2;
@@ -455,7 +455,7 @@ export const SIM = {
       const home = this.buildings.find(b => b.team === 'player' && b.kind === 'nest' && !b.dead);
       if (home) {
         const dx = target.x - home.x, dy = target.y - home.y;
-        if (dx * dx + dy * dy < 160 * 160) this.alertTtl = 4;
+        if (dx * dx + dy * dy < RADIUS.baseAlert * RADIUS.baseAlert) this.alertTtl = 4;
       }
     }
   },
@@ -499,14 +499,14 @@ export const SIM = {
 
     if (def.projectile) {
       this.projectiles.push({
-        x: attacker.x, y: attacker.y - (attacker.air ? 13 : 4),
-        tx: target.x, ty: target.y - (target.air ? 13 : 4),
-        targetId: target.id, speed: def.projectile === 'acid' ? 210 : 175,
+        x: attacker.x, y: attacker.y - (attacker.air ? AIR_LIFT[attacker.type] || 18 : 6),
+        tx: target.x, ty: target.y - (target.air ? AIR_LIFT[target.type] || 18 : 6),
+        targetId: target.id, speed: def.projectile === 'acid' ? 315 : 262,
         dmg, team: attacker.team, kind: def.projectile,
         slow: def.slow || 0, slowTime: def.slowTime || 0,
         oneShot: !!def.oneShot, sourceType: attacker.type
       });
-      this.effects.push({ x: attacker.x, y: attacker.y - (attacker.air ? 13 : 4), type: 'muzzle', t: 0, dur: 0.1 });
+      this.effects.push({ x: attacker.x, y: attacker.y - (attacker.air ? AIR_LIFT[attacker.type] || 18 : 6), type: 'muzzle', t: 0, dur: 0.1 });
       AUDIO.play(def.projectile === 'acid' ? 'attack' : 'hit');
     } else {
       this.dealDamage(target, dmg, attacker.team);
@@ -516,8 +516,8 @@ export const SIM = {
 
     if (def.oneShot && !attacker.leaving) {
       attacker.leaving = true;
-      const edgeX = attacker.x < WORLD_W / 2 ? -20 : WORLD_W + 20;
-      const edgeY = attacker.y < WORLD_H / 2 ? -20 : WORLD_H + 20;
+      const edgeX = attacker.x < WORLD_W / 2 ? -30 : WORLD_W + 30;
+      const edgeY = attacker.y < WORLD_H / 2 ? -30 : WORLD_H + 30;
       this.setOrder(attacker, {
         type: 'leaving', x: Math.abs(attacker.x - edgeX) < Math.abs(attacker.y - edgeY) ? edgeX : attacker.x,
         y: Math.abs(attacker.x - edgeX) < Math.abs(attacker.y - edgeY) ? attacker.y : edgeY
@@ -564,8 +564,8 @@ export const SIM = {
       if (!isPassableTile(this.world, tx, ty)) return false;
       for (const b of this.buildings) {
         if (b.dead) continue;
-        if (px > b.x - 3 && px < b.x + b.w * TILE + 3 &&
-            py > b.y - 3 && py < b.y + b.h * TILE + 3) return false;
+        if (px > b.x - 4.5 && px < b.x + b.w * TILE + 4.5 &&
+            py > b.y - 4.5 && py < b.y + b.h * TILE + 4.5) return false;
       }
       return true;
     };
@@ -630,7 +630,7 @@ export const SIM = {
     // Пчела-перехватчик уходит за край карты после расхода жала.
     if (u.leaving) {
       this.followPath(u, u.order.x, u.order.y, dt);
-      if (u.x < -16 || u.x > WORLD_W + 16 || u.y < -16 || u.y > WORLD_H + 16) u.dead = true;
+      if (u.x < -24 || u.x > WORLD_W + 24 || u.y < -24 || u.y > WORLD_H + 24) u.dead = true;
       return;
     }
 
@@ -639,7 +639,7 @@ export const SIM = {
       const nest = this.buildings.find(b => !b.dead && b.team === u.team && b.kind === 'nest');
       if (nest) {
         const nx = nest.x + nest.w * TILE / 2, ny = nest.y + nest.h * TILE / 2;
-        if ((u.x - nx) ** 2 + (u.y - ny) ** 2 < 110 * 110) {
+        if ((u.x - nx) ** 2 + (u.y - ny) ** 2 < RADIUS.regenNest * RADIUS.regenNest) {
           const rate = u.order && u.order.type === 'attack' ? 1 : u.def.regenNest;
           u.hp = Math.min(u.maxHp, u.hp + rate * dt);
         }
@@ -654,7 +654,7 @@ export const SIM = {
       const min = (u.size + o.size) * 0.38;
       if (d2 > 0.01 && d2 < min * min) {
         const d = Math.sqrt(d2);
-        const push = (min - d) * 2.5 * dt;
+        const push = (min - d) * 3.75 * dt;
         const px = u.x + (dx / d) * push, py = u.y + (dy / d) * push;
         if (u.air || (px > 4 && py > 4 && px < WORLD_W - 4 && py < WORLD_H - 4 &&
             isPassableTile(this.world, Math.floor(px / TILE), Math.floor(py / TILE)))) {
@@ -670,9 +670,9 @@ export const SIM = {
       if (u.carry > 0) {
         const drop = this.nearestDropoff(u);
         if (!drop) { o.type = 'idle'; return; }
-        const gx = Math.max(drop.x - 6, Math.min(drop.x + drop.w * TILE + 6, u.x));
-        const gy = Math.max(drop.y - 6, Math.min(drop.y + drop.h * TILE + 6, u.y));
-        if (this.distToBuilding(u.x, u.y, drop) <= 10 || this.followPath(u, gx, gy, dt)) {
+        const gx = Math.max(drop.x - 9, Math.min(drop.x + drop.w * TILE + 9, u.x));
+        const gy = Math.max(drop.y - 9, Math.min(drop.y + drop.h * TILE + 9, u.y));
+        if (this.distToBuilding(u.x, u.y, drop) <= RADIUS.dropoffReach || this.followPath(u, gx, gy, dt)) {
           const delivered = u.carryRes;
           this.res[u.team][delivered] += u.carry;
           u.carry = 0; u.carryRes = null;
@@ -693,7 +693,7 @@ export const SIM = {
       }
       if (!node.claimedBy) node.claimedBy = u.id;
       const d = Math.hypot(node.x - u.x, node.y - u.y);
-      if (d > 16) {
+      if (d > RADIUS.harvestReach) {
         this.followPath(u, node.x, node.y, dt);
       } else {
         u.harvestT += dt;
@@ -716,21 +716,24 @@ export const SIM = {
 
     if (o.type === 'attack' || o.type === 'attackmove') {
       let target = o.targetId ? this.byId(o.targetId) : null;
-      if (!target && o.type === 'attackmove') target = this.findTarget(u, 80);
+      if (!target && o.type === 'attackmove') target = this.findTarget(u, RADIUS.attackMoveScan);
       if (!target) {
         if (o.type === 'attack') { o.type = 'idle'; return; }
         if (this.followPath(u, o.x, o.y, dt)) o.type = 'idle';
         return;
       }
       const cx = target.isBuilding ? target.x + target.w * TILE / 2 : target.x;
-      const cy = target.isBuilding ? target.y + target.h * TILE / 2 : target.y - (target.air ? 13 : 0);
+      const cy = target.isBuilding ? target.y + target.h * TILE / 2 : target.y - (target.air ? AIR_LIFT[target.type] || 18 : 0);
       const range = u.def.range || 12;
       const d = target.isBuilding ? this.distToBuilding(u.x, u.y, target) : Math.hypot(cx - u.x, cy - u.y);
-      const reach = target.isBuilding ? range : range + 2;
+      // Юнит стреляет с ходу: допуск равен пути, который он успевает пройти за один тик,
+      // поэтому время поражения цели совпадает с прежним масштабом x1.5.
+      const lead = (u.air && u.def.oneShot) ? u.speed * FIXED_DT + 12 : 3;
+      const reach = target.isBuilding ? range : range + lead;
       if (d <= reach) {
         if (u.cd <= 0) this.fireAt(u, target);
       } else if (!u.air) {
-        this.followPath(u, cx, cy, dt);
+        this.followPath(u, cx, target.isBuilding ? cy : target.y, dt);
       } else {
         this.moveTowards(u, cx, cy, dt);
       }
@@ -739,7 +742,7 @@ export const SIM = {
 
     // Свободное нападение при отсутствии приказа.
     if (o.type === 'idle' && u.def.role !== 'worker') {
-      const t = this.findTarget(u, u.def.range ? u.def.range + 32 : 70);
+      const t = this.findTarget(u, u.def.range ? u.def.range + RADIUS.idleAggroBonus : RADIUS.idleAggroDefault);
       if (t) {
         this.setOrder(u, { type: 'attack', x: t.x, y: t.y, targetId: t.id });
         u.targetId = t.id;
@@ -774,9 +777,9 @@ export const SIM = {
           const def = UNIT[item.type];
           const count = def.count || 1;
           const cx = b.x + b.w * TILE / 2;
-          const cy = b.y + b.h * TILE + 10;
+          const cy = b.y + b.h * TILE + 15;
           for (let i = 0; i < count; i++) {
-            const u = this.spawnUnit(item.type, b.team, cx + (i - (count - 1) / 2) * 11, cy);
+            const u = this.spawnUnit(item.type, b.team, cx + (i - (count - 1) / 2) * 15, cy);
             if (b.team === 'player' && item.type === 'honeybee') {
               this.say(MESSAGE.beeLaunch, true);
               AUDIO.play('bee');
@@ -800,8 +803,8 @@ export const SIM = {
             b.cd = b.def.cd;
             b.flashT = 0.1;
             this.projectiles.push({
-              x: cx, y: cy - 10, tx: best.x, ty: best.y - (best.air ? 13 : 4),
-              targetId: best.id, speed: 190, dmg, team: b.team,
+              x: cx, y: cy - 15, tx: best.x, ty: best.y - (best.air ? AIR_LIFT[best.type] || 18 : 6),
+              targetId: best.id, speed: 285, dmg, team: b.team,
               kind: b.def.projectile, slow: 0, slowTime: 0, oneShot: false, sourceType: 'turret'
             });
             AUDIO.play('attack');
@@ -817,7 +820,7 @@ export const SIM = {
       const t = this.byId(p.targetId);
       if (t) {
         p.tx = t.isBuilding ? t.x + t.w * TILE / 2 : t.x;
-        p.ty = (t.isBuilding ? t.y + t.h * TILE / 2 : t.y) - (t.air ? 13 : 4);
+        p.ty = (t.isBuilding ? t.y + t.h * TILE / 2 : t.y) - (t.air ? AIR_LIFT[t.type] || 18 : 6);
       }
       const dx = p.tx - p.x, dy = p.ty - p.y;
       const d = Math.hypot(dx, dy);
@@ -830,7 +833,7 @@ export const SIM = {
             t.slowT = Math.max(t.slowT, p.slowTime);
             t.slowMul = p.slow;
           }
-          this.effects.push({ x: t.x, y: t.y - (t.air ? 13 : 4), type: p.kind, t: 0, dur: 0.22 });
+          this.effects.push({ x: t.x, y: t.y - (t.air ? AIR_LIFT[t.type] || 18 : 6), type: p.kind, t: 0, dur: 0.22 });
         } else {
           this.effects.push({ x: p.tx, y: p.ty, type: p.kind, t: 0, dur: 0.22 });
         }
@@ -859,23 +862,23 @@ export const SIM = {
     const near = (tx, ty) => this.canPlace('incubator', tx, ty, 'enemy');
 
     if (!has('press') && b.queue.length < 3 && r.dew >= BUILDING.press.dew && r.amber >= BUILDING.press.amber) {
-      for (const [tx, ty] of [[37, 4], [38, 4], [39, 3], [36, 5]]) {
+      for (const [tx, ty] of [[37, 4], [39, 3], [36, 5], [37, 6]]) {
         if (this.canPlace('press', tx, ty, 'enemy')) { this.orderBuilding('press', tx, ty, 'enemy'); return; }
       }
     }
     if (!has('incubator') && b.queue.length < 3) {
-      for (const [tx, ty] of [[39, 9], [38, 9], [40, 10], [37, 8]]) {
+      for (const [tx, ty] of [[39, 10], [37, 9], [40, 11], [38, 8]]) {
         if (near(tx, ty)) { this.orderBuilding('incubator', tx, ty, 'enemy'); return; }
       }
     }
     if (has('incubator') && !has('airfield') && b.queue.length < 2) {
-      for (const [tx, ty] of [[35, 6], [35, 7], [36, 8]]) {
+      for (const [tx, ty] of [[35, 8], [36, 10], [34, 6]]) {
         if (this.canPlace('airfield', tx, ty, 'enemy')) { this.orderBuilding('airfield', tx, ty, 'enemy'); return; }
       }
     }
     const turrets = this.buildings.filter(x => x.team === 'enemy' && x.kind === 'turret' && !x.dead).length;
     if (turrets < 2 && has('press') && b.queue.length < 2) {
-      for (const [tx, ty] of [[37, 9], [41, 9], [38, 11]]) {
+      for (const [tx, ty] of [[37, 7], [41, 9], [38, 12]]) {
         if (this.canPlace('turret', tx, ty, 'enemy')) { this.orderBuilding('turret', tx, ty, 'enemy'); return; }
       }
     }
@@ -903,10 +906,10 @@ export const SIM = {
     this.waveIndex = (this.waveIndex || 0) + 1;
     const home = this.buildings.find(b => b.team === 'player' && b.kind === 'nest' && !b.dead);
     const toBase = this.waveIndex % 2 === 0 || !home;
-    const tx = toBase ? (home ? home.x + 24 : 100) : WORLD_W / 2;
-    const ty = toBase ? (home ? home.y + 24 : 450) : WORLD_H / 2;
+    const tx = toBase ? (home ? home.x + 36 : 150) : WORLD_W / 2;
+    const ty = toBase ? (home ? home.y + 36 : 675) : WORLD_H / 2;
     for (const u of army) {
-      const jitter = ((u.id * 13) % 21) - 10;
+      const jitter = ((u.id * 13) % 31) - 15;
       this.setOrder(u, { type: 'attackmove', x: tx + jitter, y: ty + jitter });
     }
     if (this.alertTtl <= 0) this.say(MESSAGE.raid, false);
@@ -930,7 +933,7 @@ export const SIM = {
     const enemyNest = this.buildings.find(b => b.team === 'enemy' && b.kind === 'nest' && !b.dead);
     if (enemyNest) {
       const intruder = this.units.find(u => !u.dead && u.team === 'player' &&
-        (u.x - enemyNest.x) ** 2 + (u.y - enemyNest.y) ** 2 < 170 * 170);
+        (u.x - enemyNest.x) ** 2 + (u.y - enemyNest.y) ** 2 < RADIUS.nestThreat * RADIUS.nestThreat);
       if (intruder) {
         if (this.alertTtl <= 0) this.alertTtl = 2;
         // Свободные бойцы гарнизона перехватывают прорвавшегося противника.
@@ -966,6 +969,6 @@ export const SIM = {
     this.updateAI(step);
     if (this.radio.ttl > 0) this.radio.ttl -= step;
     if (this.alertTtl > 0) this.alertTtl -= step;
-    this.ticker.offset = (this.ticker.offset + 56 * step) % Math.max(1, this.ticker.text.length * 4);
+    this.ticker.offset = (this.ticker.offset + 84 * step) % Math.max(1, this.ticker.text.length * 6);
   }
 };
